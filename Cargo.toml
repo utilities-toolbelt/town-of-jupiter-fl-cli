@@ -11,7 +11,7 @@ edition = "2021"
 # pk-cli-auth needs 1.89.
 rust-version = "1.89"
 license = "AGPL-3.0-only"
-repository = "https://github.com/piekstra/town-of-jupiter-fl-cli"
+repository = "https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli"
 authors = ["piekstra"]
 
 [workspace.dependencies]

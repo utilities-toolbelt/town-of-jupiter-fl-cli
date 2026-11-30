@@ -45,7 +45,7 @@ There's no API, so everything here is built on:
 Requires a Rust toolchain (1.89+).
 
 ```bash
-git clone https://github.com/piekstra/town-of-jupiter-fl-cli
+git clone https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli
 cd town-of-jupiter-fl-cli
 cargo install --path crates/tojfl-cli   # installs the `tojfl` binary
 # or just: cargo build --release  ->  ./target/release/tojfl
@@ -200,7 +200,7 @@ Or install the `town-of-jupiter-fl-cli` plugin from
 command.
 
 **Claude Desktop.** Download `tojfl-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/town-of-jupiter-fl-cli/releases/latest)
+[latest release](https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli/releases/latest)
 and open it. It asks for your portal username and password, keeps them in Claude
 Desktop's secure store, and passes them to the bundled `tojfl` as `$TOJFL_USERNAME` and
 `$TOJFL_PASSWORD`.
