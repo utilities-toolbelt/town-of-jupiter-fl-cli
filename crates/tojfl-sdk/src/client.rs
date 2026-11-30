@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-const UA: &str = "tojfl/0.1 (+https://github.com/piekstra/town-of-jupiter-fl-cli) reqwest";
+const UA: &str =
+    "tojfl/0.1 (+https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli) reqwest";
 const MAX_REDIRECTS: usize = 10;
 /// Total send attempts (so 2 retries) on a transient failure. The portal is an
 /// old single-TLS-suite server that occasionally resets or 503s; long-lived

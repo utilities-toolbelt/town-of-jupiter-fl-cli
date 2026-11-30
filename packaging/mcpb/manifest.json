@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/piekstra/town-of-jupiter-fl-cli"
+    "url": "https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli"
   },
-  "homepage": "https://github.com/piekstra/town-of-jupiter-fl-cli",
-  "documentation": "https://github.com/piekstra/town-of-jupiter-fl-cli#use-with-claude",
-  "support": "https://github.com/piekstra/town-of-jupiter-fl-cli/issues",
+  "homepage": "https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli",
+  "documentation": "https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli#use-with-claude",
+  "support": "https://github.com/utilities-toolbelt/town-of-jupiter-fl-cli/issues",
   "license": "AGPL-3.0-only",
   "keywords": [
     "jupiter",
