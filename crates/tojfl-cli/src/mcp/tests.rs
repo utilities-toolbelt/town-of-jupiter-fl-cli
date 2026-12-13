@@ -2,7 +2,7 @@
 //! mapped by the commands' own mappers, checked by cli-common's conformance
 //! helper. `tests/mcp_stdio.rs` and `tests/mcp_http.rs` drive the real binary.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use pk_cli_mcp::conformance::{assert_conforms, assert_fits, call, definitions_size};
@@ -47,9 +47,7 @@ impl Fixtures {
             .push(format!("{what} {}", account.unwrap_or("-")));
         if self.refused {
             // The SDK's own wording, which names a command for a terminal.
-            return Err(crate::to_cli_error(&anyhow::Error::from(
-                SdkError::NotAuthenticated,
-            )));
+            return Err(crate::errors::cli(SdkError::NotAuthenticated));
         }
         Ok(())
     }
@@ -92,7 +90,7 @@ impl Reads for Fixtures {
 }
 
 fn tools_over(portal: Fixtures) -> UtilityTools<JupiterSource<Fixtures>> {
-    with_source(JupiterSource { portal }, false)
+    with_source(JupiterSource { portal }, false, None)
 }
 
 fn ok(t: &UtilityTools<JupiterSource<Fixtures>>, tool: &str, args: Value) -> Value {
@@ -497,7 +495,10 @@ fn a_lapsed_session_asks_for_the_one_sign_in_command() {
     let result = call(&t, "jupiter_usage", json!({}));
     let text = result.text();
     assert!(text.starts_with("auth:"), "{text}");
-    assert!(text.contains("`tojfl auth login --save`"), "{text}");
+    assert!(
+        text.contains("`tojfl auth login --profile <NAME>`"),
+        "{text}"
+    );
     assert!(!text.contains("auth login` first"), "{text}");
 }
 
@@ -505,7 +506,7 @@ fn a_lapsed_session_asks_for_the_one_sign_in_command() {
 fn a_password_in_the_environment_points_at_where_it_is_set() {
     let mut portal = Fixtures::new();
     portal.refused = true;
-    let t = with_source(JupiterSource { portal }, true);
+    let t = with_source(JupiterSource { portal }, true, None);
     let result = call(&t, "jupiter_usage", json!({}));
     let text = result.text();
     assert!(text.contains("Claude Desktop extension"), "{text}");
@@ -522,140 +523,6 @@ fn a_config_error_is_no_usage_error() {
         cli_error(SdkError::Auth("refused".into())),
         AppError::Auth(_)
     ));
-}
-
-#[test]
-fn a_stored_password_signs_in_only_where_a_session_existed() {
-    assert!(may_sign_in(None, true, false));
-    assert!(!may_sign_in(None, false, false), "a logout must stay");
-    assert!(may_sign_in(None, false, true), "the extension's way in");
-    assert!(may_sign_in(Some(true), true, false));
-    assert!(!may_sign_in(Some(false), true, true), "the config says no");
-}
-
-mod sign_in {
-    use super::*;
-
-    /// A login that counts its calls and answers as told.
-    fn login_with<'a>(
-        calls: &'a Cell<u32>,
-        answer: impl Fn() -> Result<(), SdkError> + 'a,
-    ) -> impl Fn(&str, &str) -> Result<(), SdkError> + 'a {
-        move |_, _| {
-            calls.set(calls.get() + 1);
-            answer()
-        }
-    }
-
-    fn refuse() -> Result<(), SdkError> {
-        Err(SdkError::Auth("invalid username or password".into()))
-    }
-
-    fn secret(value: &str) -> Secret {
-        Secret::new(value)
-    }
-
-    #[test]
-    fn a_refused_password_is_not_sent_again_and_a_different_one_is() {
-        let calls = Cell::new(0);
-        let mut state = Refused::default();
-        let login = login_with(&calls, refuse);
-        assert!(state.sign_in("user", secret("old"), &login).is_err());
-        let again = state.sign_in("user", secret("old"), &login).unwrap_err();
-        assert_eq!(calls.get(), 1, "the refused password went out again");
-        assert!(again.to_string().contains("not sent again"), "{again}");
-
-        let login = login_with(&calls, || Ok(()));
-        assert!(state.sign_in("user", secret("new"), &login).is_ok());
-        assert_eq!(calls.get(), 2);
-        assert!(state.0.is_none());
-    }
-
-    #[test]
-    fn the_same_password_under_a_new_username_is_sent_once() {
-        let calls = Cell::new(0);
-        let mut state = Refused::default();
-        let login = login_with(&calls, refuse);
-        assert!(state.sign_in("mistyped", secret("p"), &login).is_err());
-        assert!(state.sign_in("mistyped", secret("p"), &login).is_err());
-        assert_eq!(calls.get(), 1);
-
-        let login = login_with(&calls, || Ok(()));
-        assert!(state.sign_in("right", secret("p"), &login).is_ok());
-        assert_eq!(calls.get(), 2);
-    }
-
-    #[test]
-    fn the_portal_being_down_is_not_a_refusal() {
-        let calls = Cell::new(0);
-        let mut state = Refused::default();
-        let down = login_with(&calls, || Err(SdkError::Portal("HTTP 503".into())));
-        assert!(state.sign_in("user", secret("p"), &down).is_err());
-        assert!(state.sign_in("user", secret("p"), &down).is_err());
-        assert_eq!(calls.get(), 2, "an outage must not stop the next try");
-    }
-}
-
-/// A keychain that counts its reads and holds one password for any account.
-struct StubKeychain {
-    password: Option<&'static str>,
-    reads: Cell<u32>,
-}
-
-impl StubKeychain {
-    fn holding(password: Option<&'static str>) -> Self {
-        Self {
-            password,
-            reads: Cell::new(0),
-        }
-    }
-}
-
-impl KeychainRead for StubKeychain {
-    fn service(&self) -> &str {
-        "stub"
-    }
-
-    fn get(&self, _account: &str) -> Result<Option<Secret>, AppError> {
-        self.reads.set(self.reads.get() + 1);
-        Ok(self.password.map(Secret::new))
-    }
-}
-
-// Each test names its own variable: the tests share one process's environment.
-
-#[test]
-fn the_environment_password_comes_before_the_keychain() {
-    const VAR: &str = "TOJFL_TEST_PASSWORD_SET";
-    std::env::set_var(VAR, "from-env");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let password = resolve_password(&keychain, VAR, None).unwrap();
-    assert_eq!(password.expose(), "from-env");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_empty_environment_password_is_an_auth_error_not_a_keychain_read() {
-    const VAR: &str = "TOJFL_TEST_PASSWORD_EMPTY";
-    std::env::set_var(VAR, "");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let err = resolve_password(&keychain, VAR, None).err().unwrap();
-    assert!(err.to_string().contains(VAR), "{err}");
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_unset_environment_password_falls_to_the_keychain_then_the_config() {
-    let var = "TOJFL_TEST_PASSWORD_UNSET";
-    let stored = resolve_password(&StubKeychain::holding(Some("stored")), var, Some("c")).unwrap();
-    assert_eq!(stored.expose(), "stored");
-    let configured = resolve_password(&StubKeychain::holding(None), var, Some("c")).unwrap();
-    assert_eq!(configured.expose(), "c");
-    let err = resolve_password(&StubKeychain::holding(None), var, Some(""))
-        .err()
-        .unwrap();
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
 }
 
 /// Every identity-bearing value in the fixtures is a placeholder.

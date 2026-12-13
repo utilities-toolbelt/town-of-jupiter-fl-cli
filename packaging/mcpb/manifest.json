@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "tojfl",
   "display_name": "Town of Jupiter Utilities (tojfl)",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Read-only access to your own Town of Jupiter, FL utility balance, statements, payments and water use, through the open-source tojfl CLI.",
   "long_description": "Ask Claude about your Town of Jupiter utility account: what you owe and when it is due, what past statements came to, which payments posted, and how much water you used. Four read-only tools, jupiter_balance, jupiter_bills, jupiter_payments and jupiter_usage; nothing can make a payment or change your account. Your portal username and password stay on your computer: Claude Desktop keeps them in its own secure store and passes them to the bundled tojfl binary, which signs in to the town's portal directly. What the tools return (balance, statements, payments, usage, service address) goes to Claude as part of your conversation. Unofficial; not affiliated with the Town of Jupiter.",
   "author": {
@@ -30,7 +30,9 @@
     "mcp_config": {
       "command": "${__dirname}/server/tojfl",
       "args": [
-        "mcp"
+        "mcp",
+        "--profile",
+        "${user_config.profile}"
       ],
       "env": {
         "TOJFL_USERNAME": "${user_config.username}",
@@ -40,7 +42,9 @@
         "win32": {
           "command": "${__dirname}/server/tojfl.exe",
           "args": [
-            "mcp"
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
           ],
           "env": {
             "TOJFL_USERNAME": "${user_config.username}",
@@ -50,7 +54,9 @@
         "linux": {
           "command": "${__dirname}/server/linux/tojfl",
           "args": [
-            "mcp"
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
           ],
           "env": {
             "TOJFL_USERNAME": "${user_config.username}",
@@ -87,18 +93,25 @@
     ]
   },
   "user_config": {
+    "profile": {
+      "type": "string",
+      "title": "tojfl profile",
+      "description": "The tojfl profile to read, when the tojfl command line on this computer has one (`tojfl profiles list`). Then the username and password below are not used, and the profile's stored password is. Leave it empty to use them.",
+      "required": false,
+      "default": ""
+    },
     "username": {
       "type": "string",
       "title": "Portal username",
-      "description": "The username you sign in to utilitybill.jupiter.fl.us with.",
-      "required": true
+      "description": "The username you sign in to utilitybill.jupiter.fl.us with. Used while no tojfl profile exists on this computer.",
+      "required": false
     },
     "password": {
       "type": "string",
       "title": "Portal password",
       "description": "The password you sign in to the portal with. Claude Desktop keeps it in its own secure store.",
       "sensitive": true,
-      "required": true
+      "required": false
     }
   }
 }

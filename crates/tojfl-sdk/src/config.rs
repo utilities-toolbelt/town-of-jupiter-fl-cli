@@ -1,29 +1,30 @@
-//! Configuration and credential resolution.
+//! The TOML configuration: the portal's address, the timeout, the output format
+//! and `auto_login`, which every profile shares.
 //!
-//! Nothing sensitive is ever written to the repo. At runtime, config lives in
-//! the OS config dir (see [`Config::default_path`]) or a local `tojfl.toml`,
-//! and the password is preferably kept in the OS keychain (see [`credentials`]).
+//! It lives in the OS config dir (see [`Config::default_path`]) or a local
+//! `tojfl.toml`. Releases before 0.6.0 also kept the login's `username`,
+//! `default_account` and possibly a `password` here. The SDK reads no
+//! credential: the CLI keeps each profile's sign-in and passes the SDK what one
+//! command needs.
 
 use crate::error::{Error, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The keychain service holding the portal password.
-pub const KEYRING_SERVICE: &str = "tojfl";
-/// The keychain account holding the portal password.
-pub const KEYRING_USER: &str = "portal-password";
-
 /// On-disk configuration (TOML). All fields optional so an empty file works.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
-    /// Portal login username.
+    /// The portal login of releases before 0.6.0: the profile that adopted their
+    /// password reads it, and no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// Password. Discouraged here — prefer the keychain. Kept for parity/tests.
+    /// A password releases before 0.6.0 read as a last resort. No longer read: kept
+    /// so the file still parses, and so `profiles adopt` can name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
-    /// Default account number to operate on when several are linked.
+    /// The account of releases before 0.6.0, for the profile that adopted their
+    /// password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_account: Option<String>,
     /// Override the portal base URL.
@@ -35,10 +36,10 @@ pub struct Config {
     /// HTTP timeout in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-    /// Silently re-authenticate an expired session from stored credentials
-    /// (keychain/env/config) instead of erroring. Defaults to enabled; set
-    /// `false` to require an explicit `tojfl auth login` after a session ages
-    /// out (e.g. for tighter control on shared machines).
+    /// Sign in again with a profile's stored password when its session has ended,
+    /// instead of erroring. Defaults to enabled; set `false` to require an
+    /// explicit `tojfl auth login --profile <NAME>` after a session ages out. A
+    /// password the portal refused is never sent again either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_login: Option<bool>,
 }
@@ -95,78 +96,5 @@ impl Config {
             .map_err(|e| Error::Config(format!("serialize config: {e}")))?;
         std::fs::write(&path, toml)?;
         Ok(path)
-    }
-}
-
-/// A resolved credential pair ready to authenticate with.
-#[derive(Debug, Clone)]
-pub struct Credentials {
-    pub username: String,
-    pub password: String,
-}
-
-/// Resolve credentials from (in priority order): explicit args, environment
-/// (`TOJFL_USERNAME`/`TOJFL_PASSWORD`), the OS keychain, then config file.
-///
-/// The username may come from one source and the password from another (e.g.
-/// username in config, password in keychain) — that's the common setup.
-pub fn credentials(
-    cfg: &Config,
-    arg_username: Option<&str>,
-    arg_password: Option<&str>,
-) -> Result<Credentials> {
-    let username = arg_username
-        .map(str::to_string)
-        .or_else(|| std::env::var("TOJFL_USERNAME").ok())
-        .or_else(|| cfg.username.clone())
-        .ok_or_else(|| {
-            Error::Config(
-                "no username found (set TOJFL_USERNAME, config `username`, or pass --username)"
-                    .into(),
-            )
-        })?;
-
-    let password = arg_password
-        .map(str::to_string)
-        .or_else(|| std::env::var("TOJFL_PASSWORD").ok())
-        .or_else(|| keychain_get().ok().flatten())
-        .or_else(|| cfg.password.clone())
-        .ok_or_else(|| {
-            Error::Config(
-                "no password found (run `tojfl auth login --save`, or set TOJFL_PASSWORD)".into(),
-            )
-        })?;
-
-    Ok(Credentials { username, password })
-}
-
-/// Store the password in the OS keychain.
-pub fn keychain_set(password: &str) -> Result<()> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| Error::Keychain(e.to_string()))?;
-    entry
-        .set_password(password)
-        .map_err(|e| Error::Keychain(e.to_string()))
-}
-
-/// Fetch the password from the OS keychain, if present.
-pub fn keychain_get() -> Result<Option<String>> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| Error::Keychain(e.to_string()))?;
-    match entry.get_password() {
-        Ok(p) => Ok(Some(p)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(Error::Keychain(e.to_string())),
-    }
-}
-
-/// Remove the stored password from the OS keychain (no error if absent).
-pub fn keychain_clear() -> Result<()> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| Error::Keychain(e.to_string()))?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(Error::Keychain(e.to_string())),
     }
 }

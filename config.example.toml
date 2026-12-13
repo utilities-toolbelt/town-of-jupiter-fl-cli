@@ -1,27 +1,18 @@
 # tojfl configuration — EXAMPLE
 #
-# Copy to your platform config dir (run `tojfl config path` to see where) or to
-# ./tojfl.toml, then fill in your values. Do NOT commit a real config: it can
-# contain your utility-portal username and account identifiers.
+# The settings every profile shares. Copy to your platform config dir (run
+# `tojfl config path` to see where) or to ./tojfl.toml, then fill in your
+# values. Do NOT commit a real config.
 #
-# Credentials are resolved in this order (first hit wins):
-#   1. --username / --password flags
-#   2. TOJFL_USERNAME / TOJFL_PASSWORD environment variables
-#   3. OS keychain entry (see `tojfl auth login --save`)
-#   4. this config file
+# No password goes here: each profile's password is stored with
+# `tojfl auth login --profile <NAME>`, in the OS keychain. Each profile's
+# username and default account are in ~/.config/tojfl/config.json
+# (`tojfl config set username|account <VALUE> --profile <NAME>`).
 #
-# Storing the password here is discouraged — prefer `tojfl auth login --save`,
-# which puts it in your OS keychain instead.
-
-# Portal login username (the one you registered on the utility portal).
-# username = "your-portal-username"
-
-# Password — leave unset and use the keychain instead (recommended).
-# password = "" # discouraged; prefer keychain
-
-# Default account to operate on when you have multiple linked accounts.
-# The value is your 6-digit account number. Optional.
-# default_account = "000000"
+# Releases before 0.6.0 kept the login's `username` and `default_account`
+# (and possibly a `password`) at the top of this file. The profile that adopts
+# that sign-in (`tojfl profiles adopt <NAME>`) still reads the username and
+# account from here; a `password` here is no longer read.
 
 # Override the portal base URL (rarely needed). Must be https; plain http works
 # only to this machine.
@@ -30,9 +21,10 @@
 # Default output format: "table" (human), "json", or "csv" (machine).
 output = "table"
 
-# Silently re-authenticate an expired session from stored credentials
-# (keychain/env/config) instead of erroring. Enabled by default; set to false
-# to require an explicit `tojfl auth login` after each session timeout.
+# Sign in again with a profile's stored password when its session has ended,
+# instead of erroring. Enabled by default; set to false to require an explicit
+# `tojfl auth login --profile <NAME>` after each session timeout. A password the
+# portal refused is never sent again either way.
 # auto_login = false
 
 # HTTP request timeout in seconds.

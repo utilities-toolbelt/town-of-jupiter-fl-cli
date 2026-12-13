@@ -2,15 +2,21 @@
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+pub use pk_cli_auth::password_guard::RetryArgs;
+pub use pk_cli_auth::reset::ResetArgs;
+pub use pk_cli_auth::KeyArgs;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
 use pk_cli_core::CommonArgs;
 pub use pk_cli_selfupdate::SelfUpdateArgs;
 
 /// tojfl — command-line client for the Town of Jupiter, FL utility portal.
 ///
 /// View account and billing info, review usage, list transactions, and drive
-/// the one-time payment lookup. Credentials come from `--username`/env/keychain
-/// — never hard-coded. Add `--json` or `--csv` to any command for
-/// machine-readable output.
+/// the one-time payment lookup. Each portal login is a profile, and every command
+/// that reads an account names one with `--profile <NAME>`. Its password is kept in
+/// the OS keychain, or encrypted under a key held there. Add `--json` or `--csv` to
+/// any command for machine-readable output.
 #[derive(Debug, Parser)]
 #[command(name = "tojfl", version, about, long_about = None, propagate_version = true)]
 pub struct Cli {
@@ -34,13 +40,13 @@ pub struct GlobalOpts {
     #[arg(long, global = true, value_name = "ACCOUNT")]
     pub account: Option<String>,
 
-    /// Path to a config file (defaults to ./tojfl.toml then the OS config dir).
+    /// Path to the TOML config file of the settings every profile shares (defaults to
+    /// ./tojfl.toml then the OS config dir).
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<String>,
 
-    /// Portal username (or set TOJFL_USERNAME).
-    #[arg(long, global = true, env = "TOJFL_USERNAME")]
-    pub username: Option<String>,
+    #[command(flatten)]
+    pub profile: ProfileArg,
 
     /// Override the portal base URL.
     #[arg(long, global = true, value_name = "URL")]
@@ -52,6 +58,11 @@ pub enum Command {
     /// Log in, log out, or check session status.
     #[command(subcommand)]
     Auth(AuthCmd),
+
+    /// The profiles, one for each portal login: list, add, rename, remove, adopt,
+    /// leftovers. `--profile` picks one for a command.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
 
     /// Serve read-only tools to Claude over MCP.
     Mcp(pk_cli_mcp::McpArgs),
@@ -128,7 +139,8 @@ pub enum Command {
         account: Option<String>,
     },
 
-    /// Manage local config and stored credentials.
+    /// Settings: the shared ones in the TOML file, and each profile's username and
+    /// account with `--profile`.
     #[command(subcommand)]
     Config(ConfigCmd),
 
@@ -148,27 +160,47 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCmd {
-    /// Authenticate and persist a session.
+    /// Sign the profile in and keep its session. A password given is stored with the
+    /// try it gets; without one, the stored password is tried, unless its last try did
+    /// not sign in.
     Login(LoginArgs),
-    /// Clear the saved session (and optionally the stored password).
+    /// Clear the profile's session; no command signs it in again by itself until `auth
+    /// login`. `--forget` also removes its password.
     Logout {
-        /// Also remove the password and the `mcp --http` connector token from the OS keychain. A
-        /// running server keeps the token it started with.
+        /// Also remove the profile's password and what came of its last try, and the `mcp
+        /// --http` connector token. A running server keeps the token it started with.
         #[arg(long)]
         forget: bool,
     },
-    /// Report whether a valid session exists.
+    /// Report the profile's sign-in (auth-status/v1): checks a stored session with the
+    /// portal, and never sends the password.
     Status,
+    /// Send the stored password once more, after a try that did not sign in stopped
+    /// every command from doing so (auth-retry/v1). Asks first.
+    Retry(RetryArgs),
+    /// Read every keychain item this profile's commands can need, and say what the
+    /// keychain did (auth-key/v1). Run it at the screen after an update and answer each
+    /// dialog with Always Allow, so that none is left for a run nobody watches.
+    Key(KeyArgs),
+    /// Remove every entry of the vault and its key, of every profile, and the keychain
+    /// item from before profiles (auth-reset/v1): for a key that is lost.
+    Reset(ResetArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct LoginArgs {
-    /// Save username to config and password to the OS keychain for next time.
-    #[arg(long)]
-    pub save: bool,
+    /// The portal username, for a profile that has none yet.
+    #[arg(long, value_name = "USERNAME")]
+    pub username: Option<String>,
     /// Read the password from stdin instead of prompting (for scripts/pipes).
     #[arg(long)]
     pub password_stdin: bool,
+    /// Replace the stored password with the one given.
+    #[arg(long)]
+    pub overwrite: bool,
+    /// Accepted for scripts written for 0.5: the password is always stored now.
+    #[arg(long, hide = true)]
+    pub save: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -367,8 +399,8 @@ pub enum ConfigCmd {
     Init,
     /// Show the effective (loaded) configuration.
     Show,
-    /// Set a config value, e.g. `config set account 000000`. Keys: account,
-    /// username, base_url, output, timeout_secs, auto_login (piekstra-cli/1).
+    /// Set a config value. Shared, with no --profile: base_url, output, timeout_secs,
+    /// auto_login. The profile's, with --profile: account, username.
     Set {
         /// Config key to set.
         key: String,
@@ -380,8 +412,9 @@ pub enum ConfigCmd {
         /// Config key to clear.
         key: String,
     },
-    /// Store the portal password in the OS keychain.
+    /// Store the profile's password without sending it (from stdin without a
+    /// terminal). The next command that signs in tries it.
     SetPassword,
-    /// Remove the stored password from the OS keychain.
+    /// Remove the profile's stored password and what came of its last try.
     ClearPassword,
 }

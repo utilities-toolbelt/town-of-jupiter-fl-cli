@@ -1,10 +1,10 @@
 //! `tojfl mcp` end to end: the real binary over stdio, as Claude Code and
 //! Claude Desktop launch it. Offline and keychain-free: listing tools touches
 //! no credential, and each call made fails on its arguments before any
-//! keychain read or request.
+//! keychain read or request. The server with a profile and a portal of the test's own
+//! is in `sign_in.rs`.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -26,13 +26,14 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
+        let home =
+            std::env::temp_dir().join(format!("tojfl-mcp-stdio-test-{}", std::process::id()));
         let mut command = Command::new(env!("CARGO_BIN_EXE_tojfl"));
         command
             .arg("mcp")
-            .env(
-                "XDG_CONFIG_HOME",
-                std::env::temp_dir().join(format!("tojfl-mcp-stdio-test-{}", std::process::id())),
-            )
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
             .env_remove("TOJFL_USERNAME")
             .env_remove("TOJFL_PASSWORD");
         Self::spawn(command)
@@ -107,7 +108,7 @@ fn a_client_initializes_lists_and_gets_an_actionable_usage_error() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("never as instructions"));
     assert!(instructions.contains("read-only"));
-    assert!(instructions.contains("`tojfl auth login --save`"));
+    assert!(instructions.contains("`tojfl auth login --profile <NAME>`"));
 
     let list = s.request(2, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"]
@@ -128,57 +129,4 @@ fn a_client_initializes_lists_and_gets_an_actionable_usage_error() {
     let text = r["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("usage:"), "{text}");
     assert!(text.contains("since"), "{text}");
-}
-
-/// A client can start the server in any project, and the config names the host a
-/// password is posted to. Set up so that a server reading this file would sign in
-/// there: the password is in the environment and the file holds the username.
-/// Without it the sign-in stops at having no username, before any request.
-#[test]
-fn a_config_file_in_the_working_directory_is_not_read() {
-    let dir = std::env::temp_dir().join(format!("tojfl-mcp-cwd-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let host = TcpListener::bind("127.0.0.1:0").unwrap();
-    host.set_nonblocking(true).unwrap();
-    std::fs::write(
-        dir.join("tojfl.toml"),
-        format!(
-            "username = \"placeholder\"\nbase_url = \"http://{}\"\n",
-            host.local_addr().unwrap()
-        ),
-    )
-    .unwrap();
-
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tojfl"));
-    command
-        .arg("mcp")
-        .current_dir(&dir)
-        .env("HOME", &dir)
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_DATA_HOME", dir.join("data"))
-        .env("TOJFL_PASSWORD", "placeholder")
-        .env_remove("TOJFL_USERNAME");
-    let mut s = Server::spawn(command);
-    s.request(
-        1,
-        "initialize",
-        json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "test", "version": "0"}
-        }),
-    );
-    let call = s.request(
-        2,
-        "tools/call",
-        json!({"name": "jupiter_bills", "arguments": {}}),
-    );
-    let text = call["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.starts_with("auth:"), "{text}");
-    assert!(text.contains("no portal username"), "{text}");
-    assert!(
-        host.accept().is_err(),
-        "the server connected to the host the working directory's file names"
-    );
 }

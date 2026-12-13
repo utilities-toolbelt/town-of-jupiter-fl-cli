@@ -64,6 +64,18 @@ fn require_secure_hop(current: &Url, next: &Url) -> Result<()> {
     Ok(())
 }
 
+/// What came of posting the login form ([`Client::post_login`]).
+#[derive(Debug)]
+pub enum Posted {
+    /// The page the post ended on.
+    Answered(String),
+    /// The password did not reach the portal, or the portal refused the post with an
+    /// error status before it judged anything.
+    NotSent(Error),
+    /// The password went out, and no page says what came of it.
+    Unanswered(Error),
+}
+
 /// A cookie-aware HTTP client bound to a single portal base URL.
 pub struct Client {
     http: HttpClient,
@@ -244,6 +256,55 @@ impl Client {
     /// POST a form and return the final body text.
     pub fn post_form_text(&self, path: &str, form: &[(String, String)]) -> Result<String> {
         Ok(self.post_form(path, form)?.text()?)
+    }
+
+    /// POST the login form once, never again on a failure: each send of a password
+    /// can count toward the account's lock. Then follow redirects as GET and return
+    /// the final body text.
+    ///
+    /// [`Posted::NotSent`]: the password did not reach the portal, or the portal
+    /// answered the post itself with an error status, which judges nothing.
+    /// [`Posted::Unanswered`]: it went out and no page came back that says what
+    /// came of it.
+    pub fn post_login(&self, path: &str, form: &[(String, String)]) -> Posted {
+        let url = match self.url(path) {
+            Ok(url) => url,
+            Err(e) => return Posted::NotSent(e),
+        };
+        if url.origin() != self.base.origin() {
+            return Posted::NotSent(Error::Portal(format!(
+                "refusing to post a form to {}: it is not the portal",
+                url.origin().ascii_serialization()
+            )));
+        }
+        let resp = match self.http.post(url.clone()).form(form).send() {
+            Ok(resp) => resp,
+            Err(e) if e.is_connect() || e.is_builder() => return Posted::NotSent(e.into()),
+            Err(e) => return Posted::Unanswered(e.into()),
+        };
+        self.record_cookies(&resp);
+        let status = resp.status();
+        if status.is_client_error() || status.is_server_error() {
+            let e = resp.error_for_status().err().map_or_else(
+                || Error::Portal(format!("the portal answered the sign-in with {status}")),
+                Error::from,
+            );
+            return Posted::NotSent(e);
+        }
+        let after = || -> Result<String> {
+            let (mut resp, mut current, mut hops) = (resp, url, 0);
+            while resp.status().is_redirection() && hops < MAX_REDIRECTS {
+                current = self.redirect_target(&resp, &current)?;
+                resp = self.send_retrying(|| self.http.get(current.clone()))?;
+                self.record_cookies(&resp);
+                hops += 1;
+            }
+            Ok(resp.error_for_status()?.text()?)
+        };
+        match after() {
+            Ok(body) => Posted::Answered(body),
+            Err(e) => Posted::Unanswered(e),
+        }
     }
 
     fn redirect_target(&self, resp: &Response, current: &Url) -> Result<Url> {
