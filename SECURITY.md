@@ -32,7 +32,7 @@ beside the password before it is sent. A password the portal refused, one it ans
 with a locked account, and one it asks to change stop every later command and tool call
 before anything is sent, until a person stores another (`tojfl auth login --overwrite
 --profile <NAME>`) or confirms one more try (`tojfl auth retry --profile <NAME>`). A try
-that got no answer allows one more after 15 minutes, and then none. The login form is
+that got no answer, or a 500 to the post, allows one more after 15 minutes, and then none. The login form is
 posted once per try, never retried.
 
 ## The MCP server

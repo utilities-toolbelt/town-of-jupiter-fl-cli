@@ -99,7 +99,7 @@ the password. After the portal refuses it, says the account is locked, or asks f
 a new password, every later command and tool call stops before it sends anything
 (exit 3, with `password_refused`, `account_locked` or `password_needs_person` as the
 JSON error's `reason`), since each failed sign-in counts toward the account's lock.
-A try that got no answer allows one more after 15 minutes. Then:
+A try that got no answer, or a 500 to the post, allows one more after 15 minutes. Then:
 
 ```bash
 tojfl auth status --profile home                    # shows password_block
