@@ -21,12 +21,12 @@ const TOOLS: [&str; 4] = [
 ];
 
 fn tojfl() -> Command {
+    let home = std::env::temp_dir().join(format!("tojfl-mcp-http-test-{}", std::process::id()));
     let mut c = Command::new(env!("CARGO_BIN_EXE_tojfl"));
     c.env_remove("TOJFL_MCP_TOKEN")
-        .env(
-            "XDG_CONFIG_HOME",
-            std::env::temp_dir().join(format!("tojfl-mcp-http-test-{}", std::process::id())),
-        )
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
         .env_remove("TOJFL_USERNAME")
         .env_remove("TOJFL_PASSWORD");
     c

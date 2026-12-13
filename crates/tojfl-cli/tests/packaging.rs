@@ -54,8 +54,13 @@ fn the_manifest_lists_exactly_the_served_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
+    let home = std::env::temp_dir().join(format!("tojfl-packaging-test-{}", std::process::id()));
     let out = Command::new(env!("CARGO_BIN_EXE_tojfl"))
         .args(["mcp", "--list-tools"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("TOJFL_USERNAME")
+        .env_remove("TOJFL_PASSWORD")
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -79,7 +84,11 @@ fn every_platform_passes_the_settings_as_the_variables_the_binary_reads() {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--profile", "${user_config.profile}"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()
@@ -97,5 +106,7 @@ fn every_platform_passes_the_settings_as_the_variables_the_binary_reads() {
         );
     }
     assert_eq!(m["user_config"]["password"]["sensitive"], true);
+    // Empty, the extension uses the username and password; filled, the profile.
+    assert_eq!(m["user_config"]["profile"]["default"], "");
     assert!(m["user_config"]["username"].get("sensitive").is_none());
 }

@@ -18,19 +18,28 @@ Everything runs through the Makefile:
 make verify  # fmt-check + clippy (-D warnings) + test + smoke — run before pushing
 ```
 
+Tests run with the cargo feature `test-keys`: the black-box tests
+(`crates/tojfl-cli/tests/sign_in.rs`) keep their keychain in files under a
+temporary home and talk to a portal of their own on 127.0.0.1. Never run
+`tojfl` against the real keychain or portal from a test.
+
 ## Conventions
 
 - Rust, `clap` derive; `--json` on every command; human tables otherwise.
-- **Credential-safe:** no secrets or PII in the repo — credentials resolve from
-  flags → env → OS keychain → gitignored config; session state lives under the
-  OS state dir at `0600`.
+- **Profiles:** every command that touches an account takes `--profile <NAME>`
+  (cli-common DESIGN.md §2.5); no variable or setting picks one. A profile's
+  password is in the OS keychain or the vault, its session in the vault.
+- **One place sends a password:** `Account::send` (`crates/tojfl-cli/src/signin.rs`),
+  under the refresh lock, through `pk_cli_auth::password_guard::send_password`. A
+  refused password is not sent again until a person acts. Never add another path.
+- **Credential-safe:** no secrets or PII in the repo.
 - Put repo-specific guidance in `docs/development.md`, not here.
 
 ## The CLI family & cli-common
 
 This CLI conforms to **piekstra-cli/1** — the shared surface spec in
 [piekstra/cli-common](https://github.com/piekstra/cli-common) (`DESIGN.md`),
-pinned at **v0.27.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
+pinned at **v0.57.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
 global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 `cli-info/v1`), and frozen exit codes 0–6.
 

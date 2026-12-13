@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 # pk-cli-auth needs 1.89.
 rust-version = "1.89"
@@ -29,20 +29,26 @@ thiserror = "2"
 anyhow = "1"
 url = "2"
 directories = "5"
-keyring = { version = "3", features = ["apple-native", "sync-secret-service", "windows-native"] }
 rpassword = "7"
 clap_complete = "4"
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0" }
-pk-cli-utility = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0", features = ["mcp"] }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-utility = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["mcp"] }
 # `tojfl mcp`: pk-cli-utility's shared utility/v1 tools, served over stdio or
 # 127.0.0.1 (DESIGN.md §1.9).
-pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0", features = ["stdio", "http"] }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0" }
-pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.27.0" }
+pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["stdio", "http"] }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
 toml = "0.8"
 comfy-table = "7"
+# The extension's login is recognised by a keyed hash of its password (environment.rs).
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.4"
+tempfile = "3"
+assert_cmd = "2"
 regex = "1"
 # native-tls here too (matches the portal client and GitHub speaks modern TLS).
 

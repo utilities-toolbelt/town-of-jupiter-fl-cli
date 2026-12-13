@@ -16,9 +16,15 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     Auth(String),
 
-    /// An operation requires an authenticated session but none is present.
-    #[error("not logged in — run `tojfl auth login` first")]
+    /// An operation requires an authenticated session but none is present, and
+    /// nobody was asked to sign in again ([`crate::Renew`]).
+    #[error("not signed in — run `tojfl auth login --profile <NAME>` first")]
     NotAuthenticated,
+
+    /// The caller's own error, from its [`crate::Renew`]: why it did not sign
+    /// in again. Passed through as it is, with its reason and remedy.
+    #[error("{0}")]
+    Caller(pk_cli_core::CliError),
 
     /// The portal returned a page we could not parse into the expected shape.
     /// The DNN/eCARE markup drifts over time; this points at what broke.

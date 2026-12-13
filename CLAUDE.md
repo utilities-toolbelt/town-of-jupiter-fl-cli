@@ -9,12 +9,17 @@ non-obvious constraints.
 Two-layer design (SDK + CLI), mirroring the pattern used across these tools:
 
 - **`crates/tojfl-sdk`** — the reusable client. Auth, HTTP, DNN/WebForms
-  handling, HTML scraping, models, config/keychain, session persistence.
+  handling, HTML scraping, models, the TOML config. It reads no credential and
+  stores no session: a `Portal` takes the cookies its caller kept, and a `Renew`
+  that signs in again when they have ended.
 - **`crates/tojfl-cli`** — clap-derive CLI that produces the **`tojfl`** binary.
-  Owns argument parsing and table/JSON rendering; contains no portal logic.
-  `src/mcp.rs` serves `tojfl mcp`: `pk_cli_utility::mcp`'s shared tools over a `Reads`
-  seam, fixtures in `src/mcp/tests.rs`. It reads credentials and never writes one, and
-  an answer the portal did not give is an upstream error. `packaging/mcpb/manifest.json`
+  Owns argument parsing, profiles, the stored passwords and sessions, and
+  table/JSON rendering; contains no portal logic. `src/signin.rs` is the one place
+  that sends a password; `src/credentials.rs` is where each profile's password,
+  record and session are kept; `src/environment.rs` is the Claude Desktop
+  extension's record. `src/mcp.rs` serves `tojfl mcp`: `pk_cli_utility::mcp`'s shared
+  tools over a `Reads` seam, fixtures in `src/mcp/tests.rs`. An answer the portal did
+  not give is an upstream error. `packaging/mcpb/manifest.json`
   is the Claude Desktop extension; `tests/packaging.rs` holds it to the binary.
 
 ## What the portal is
@@ -49,11 +54,17 @@ Authenticated (redirect to `Login` until a session cookie exists):
 
 ## Flows
 
-- `auth.rs` — GET `Login.aspx`, fill username/password, post back with the login
-  button as `__EVENTTARGET`. The button is a DNN LinkButton, so the target is the
-  `$`-delimited UniqueID from its `__doPostBack` call (`find_postback_target`),
-  NOT the element id. Success = have a DNN auth cookie and no longer see the
-  login form. `verify()` re-checks by fetching a protected page.
+- `auth.rs` — GET `Login.aspx`, fill username/password, post back once
+  (`Client::post_login`, never retried) with the login button as `__EVENTTARGET`.
+  The button is a DNN LinkButton, so the target is the `$`-delimited UniqueID
+  from its `__doPostBack` call (`find_postback_target`), NOT the element id. Any
+  page but the login form is a session, unless `verify()` then finds a protected
+  page sent back to the login form (`Failed::Unknown`; a failure of that read
+  itself keeps the session and records nothing); the form again is a refusal, `Failed::Locked`
+  when its message has "lock", `Failed::NeedsPerson` for an expired password. No
+  page after the post, or a 500 or another 5xx but 502-504 on it, is
+  `Failed::Unknown`; no connection, or 400, 403, 404, 429 or 502-504 on the post,
+  is `Failed::NotSent`. `verify()` re-checks by fetching a protected page.
 - `scrape.rs` — `extract_tables()` reads every table (dropping DNN menu/script
   tables); parsers select the eCARE **GridView** by id (`is_data_grid`), then map
   columns by **header keyword matching**, stashing unrecognized columns in each
@@ -76,11 +87,16 @@ Authenticated (redirect to `Login` until a session cookie exists):
 
 ## Credentials & state (never in the repo)
 
-- `config.rs` resolves credentials: flags → env (`TOJFL_USERNAME`/
-  `TOJFL_PASSWORD`) → OS keychain (`keyring`) → local `tojfl.toml`.
-- `session.rs` persists cookies to the OS state dir at `0600`.
-- Config/session paths come from `directories::ProjectDirs("us","piekstra",
-  "tojfl")`.
+- Profiles: `~/.config/tojfl/config.json` (`src/config.rs`). The shared TOML
+  (`config.toml` under `directories::ProjectDirs("us","piekstra","tojfl")`, or
+  `./tojfl.toml`, or `--config`) holds the base URL, timeout, output and
+  `auto_login`. The adopted profile reads its username and default account from
+  the TOML at the OS path, where releases before 0.6.0 keep them.
+- Passwords, records and sessions: `src/credentials.rs` (see SECURITY.md). The
+  adopted password stays in the keychain item `tojfl` / `portal-password`.
+- No variable chooses an account or supplies a password to a command; the
+  extension's `$TOJFL_USERNAME` / `$TOJFL_PASSWORD` are read by `tojfl mcp` alone,
+  while no profile exists.
 
 ## Testing
 
@@ -90,7 +106,9 @@ payment helpers are covered. Public flows are additionally exercised against the
 live site by hand (`tojfl contact`, `tojfl pay quote …`).
 `crates/tojfl-cli/tests/cli_surface.rs` runs the built binary on commands that
 touch neither the network nor the keychain, with an empty home and working
-directory.
+directory. `crates/tojfl-cli/tests/sign_in.rs` (feature `test-keys`) runs it
+against a portal of its own on 127.0.0.1 with the keychain in files, and counts
+the passwords that arrive.
 
 **Never commit real PII — including in tests or fixtures.** The CLI necessarily
 handles real account numbers, names, addresses, and portal responses *at
@@ -111,8 +129,5 @@ portal client). `version.txt` mirrors the Cargo version for family-consistency.
 ## Commands
 
 ```bash
-cargo build --workspace
-cargo test  --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all
+make verify   # fmt-check, clippy, tests with `test-keys`, smoke
 ```

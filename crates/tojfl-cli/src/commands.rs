@@ -2,31 +2,73 @@
 //! output (table, JSON, or CSV) via [`Format`].
 
 use crate::cli::*;
+use crate::config::{self, Config as Profiles};
 use crate::output::{opt, Format};
+use crate::signin::Account;
+use crate::BIN;
 use anyhow::{anyhow, Context, Result};
+use pk_cli_core::{CliError, CommonArgs};
 use pk_cli_utility::{Paged, Statement, UsagePeriod, UtilitySummary};
-use std::io::{IsTerminal, Read};
-use tojfl_sdk::{config, CompareTarget, Config, Portal};
+use std::cell::OnceCell;
+use tojfl_sdk::{CompareTarget, Config, Portal};
 
 /// Shared context threaded through handlers.
-pub struct Ctx {
+pub struct Ctx<'a> {
     pub fmt: Format,
+    /// The TOML's shared settings, with `--base-url` applied.
     pub cfg: Config,
-    pub username: Option<String>,
     pub verbose: bool,
+    pub common: &'a CommonArgs,
+    pub global: &'a GlobalOpts,
+    /// The profile of `--profile`, built the first time a command needs it.
+    account: OnceCell<Account>,
 }
 
-impl Ctx {
-    fn portal(&self) -> Result<Portal> {
-        let portal = Portal::new(&self.cfg).context("initializing portal client")?;
+impl<'a> Ctx<'a> {
+    pub fn new(fmt: Format, cfg: Config, global: &'a GlobalOpts) -> Self {
+        Ctx {
+            fmt,
+            cfg,
+            verbose: global.common.verbose,
+            common: &global.common,
+            global,
+            account: OnceCell::new(),
+        }
+    }
+
+    /// The account of `--profile`, which must be given and configured: the first thing
+    /// a command that touches an account does, before the keychain is read.
+    pub fn account(&self) -> std::result::Result<&Account, CliError> {
+        if let Some(account) = self.account.get() {
+            return Ok(account);
+        }
+        let profiles = Profiles::load()?;
+        let name = self.global.profile.require(&profiles.profiles, BIN)?;
+        let stored = profiles.profiles.stored(&name)?;
+        let account = Account::new(&profiles, stored, &self.cfg, self.global.account.as_deref())?;
+        Ok(self.account.get_or_init(|| account))
+    }
+
+    /// The portal with the profile's session, which signs in again when it has ended.
+    fn portal(&self) -> Result<Portal<'_>> {
+        let account = self.account()?;
+        let portal = account.portal()?;
         if self.verbose {
             eprintln!(
-                "[tojfl] base_url={} authenticated_username={}",
+                "[tojfl] base_url={} profile={}",
                 portal.base_url(),
-                portal.username().unwrap_or_else(|| "(none)".to_string())
+                account.name()
             );
         }
         Ok(portal)
+    }
+
+    /// The profile's name in a hint, or `<NAME>`.
+    fn profile_hint(&self) -> String {
+        match self.account.get() {
+            Some(account) => account.name().to_string(),
+            None => "<NAME>".into(),
+        }
     }
 }
 
@@ -91,138 +133,6 @@ pub(crate) fn usage_of(u: &tojfl_sdk::UsageRecord) -> Option<UsagePeriod> {
     })
 }
 
-// --- auth -----------------------------------------------------------------
-
-pub fn auth(ctx: &Ctx, cmd: &AuthCmd) -> Result<()> {
-    match cmd {
-        AuthCmd::Login(args) => auth_login(ctx, args),
-        AuthCmd::Logout { forget } => auth_logout(ctx, *forget),
-        AuthCmd::Status => auth_status(ctx),
-    }
-}
-
-fn auth_login(ctx: &Ctx, args: &LoginArgs) -> Result<()> {
-    let username = ctx
-        .username
-        .clone()
-        .or_else(|| ctx.cfg.username.clone())
-        .or_else(|| prompt_line("Portal username: ").ok())
-        .ok_or_else(|| anyhow!("a username is required"))?;
-
-    let password = resolve_password(args)?;
-
-    let mut portal = ctx.portal()?;
-    let path = portal.login(&username, &password).context("login failed")?;
-
-    if args.save {
-        config::keychain_set(&password).context("saving password to keychain")?;
-        let mut cfg = ctx.cfg.clone();
-        cfg.username = Some(username.clone());
-        cfg.save().context("saving username to config")?;
-    }
-
-    if ctx.fmt.json {
-        ctx.fmt.print_json(&serde_json::json!({
-            "status": "ok",
-            "username": username,
-            "session_saved_to": path.display().to_string(),
-            "credentials_saved": args.save,
-        }))?;
-    } else {
-        println!("✓ Logged in as {username}. Session saved.");
-        if args.save {
-            println!("✓ Password stored in the OS keychain; username saved to config.");
-        }
-    }
-    Ok(())
-}
-
-fn auth_logout(ctx: &Ctx, forget: bool) -> Result<()> {
-    let session = ctx
-        .portal()
-        .and_then(|portal| portal.logout().context("clearing session"));
-    let token_removed = if forget {
-        let token = pk_cli_secrets::CredentialStore::for_binary("tojfl")
-            .delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT);
-        // Before anything is printed, so a failure is the one JSON document of this call.
-        finish_forget(session, token, config::keychain_clear())?
-    } else {
-        session?;
-        false
-    };
-    if ctx.fmt.json {
-        ctx.fmt.print_json(&logout_json(forget, token_removed))?;
-    } else {
-        println!(
-            "✓ Session cleared.{}",
-            if forget {
-                " Password removed from keychain."
-            } else {
-                ""
-            }
-        );
-    }
-    Ok(())
-}
-
-fn logout_json(forget: bool, token_removed: bool) -> serde_json::Value {
-    serde_json::json!({
-        "status": "ok",
-        "forgot_password": forget,
-        "connector_token_removed": token_removed,
-    })
-}
-
-/// Whether `auth logout --forget` removed a connector token. Nothing records whether `mcp
-/// --new-token` ran, so the delete is ungated. Every step is attempted and every failure reported
-/// here: none hides another, or the note that a removed token still needs, since a rerun finds no
-/// item. A failed token is a keychain failure like the password's.
-fn finish_forget<E: std::fmt::Display>(
-    session: Result<()>,
-    token: std::result::Result<bool, pk_cli_core::CliError>,
-    password: std::result::Result<(), E>,
-) -> Result<bool> {
-    if matches!(token, Ok(true)) {
-        eprintln!("{}", pk_cli_mcp::stop_note("tojfl"));
-    }
-    match (session, token, password) {
-        (Ok(()), Ok(removed), Ok(())) => Ok(removed),
-        (Err(e), Ok(_), Ok(())) => Err(e),
-        (session, token, password) => {
-            let mut failed = Vec::new();
-            if let Err(e) = session {
-                failed.push(format!("{e:#}"));
-            }
-            if let Err(e) = token {
-                failed.push(format!(
-                    "the connector token of `tojfl mcp --http` could not be removed ({}) and would \
-                     still open the connector",
-                    e.message()
-                ));
-            }
-            if let Err(e) = password {
-                failed.push(format!("clearing keychain password: {e}"));
-            }
-            Err(pk_cli_core::CliError::Keychain(format!(
-                "{}; run `tojfl auth logout --forget` again",
-                failed.join(", and ")
-            ))
-            .into())
-        }
-    }
-}
-
-fn auth_status(ctx: &Ctx) -> Result<()> {
-    use pk_cli_auth::{AuthMethod, AuthStatus};
-    let portal = ctx.portal()?;
-    let authed = portal.is_authenticated().unwrap_or(false);
-    let mut st = AuthStatus::new(true, authed, AuthMethod::Password);
-    st.username = portal.username();
-    st.session_valid = Some(authed);
-    st.emit(ctx.fmt.json);
-    Ok(())
-}
-
 /// `info` — cli-info/v1 capability discovery.
 pub fn info(_ctx: &Ctx) -> Result<()> {
     use pk_cli_core::info::{AuthInfo, CliInfo};
@@ -233,9 +143,10 @@ pub fn info(_ctx: &Ctx) -> Result<()> {
         AuthInfo {
             required: true,
             method: "password".into(),
-            login_hint: Some("tojfl auth login --save".into()),
+            login_hint: Some(format!("{BIN} auth login --profile <NAME>")),
         },
         &[
+            "profiles",
             "summary",
             "snapshot",
             "account",
@@ -471,7 +382,10 @@ fn account_list(ctx: &Ctx) -> Result<()> {
             &rows,
         );
         if accounts.len() > 1 {
-            eprintln!("Tip: target one with `tojfl --account <ACCOUNT#> <command>`.");
+            eprintln!(
+                "Tip: target one with `tojfl --profile {} --account <ACCOUNT#> <command>`.",
+                ctx.profile_hint()
+            );
         }
     }
     Ok(())
@@ -557,7 +471,10 @@ pub fn bills(ctx: &Ctx, cmd: &BillsCmd) -> Result<()> {
             &rows,
         );
         if items.iter().any(|b| b.document_url.is_some()) {
-            eprintln!("Tip: download a statement with `tojfl bills get <N>` (1 = most recent).");
+            eprintln!(
+                "Tip: download a statement with `tojfl bills get <N> --profile {}` (1 = most recent).",
+                ctx.profile_hint()
+            );
         }
     }
     Ok(())
@@ -735,7 +652,7 @@ fn find_statement<'a>(
             .find(|b| b.document_url.is_some() && iso_date(&b.date) == id)
             .ok_or_else(|| {
                 tojfl_sdk::Error::NotFound(format!(
-                    "no downloadable statement dated {id} — see `tojfl documents list`"
+                    "no downloadable statement dated {id} — see `tojfl documents list --profile <NAME>`"
                 ))
                 .into()
             }),
@@ -1175,12 +1092,18 @@ fn derive_pay_numbers(
     if c.is_empty() || a.is_empty() {
         return Err(tojfl_sdk::Error::Invalid(
             "could not determine the customer/account to pay — pass -c and -a, \
-             or log in so they can be read from your active account"
+             or name a profile with --profile so they can be read from its account"
                 .into(),
         )
         .into());
     }
     Ok((c, a))
+}
+
+/// The public lookup runs on a guest client of its own, so it needs no profile and
+/// reads nothing stored.
+fn guest(ctx: &Ctx) -> Result<Portal<'static>> {
+    Ok(Portal::without_session(&ctx.cfg)?)
 }
 
 fn pay_quote(
@@ -1189,7 +1112,7 @@ fn pay_quote(
     account: &str,
     acct: Option<&tojfl_sdk::Account>,
 ) -> Result<()> {
-    let portal = ctx.portal()?;
+    let portal = guest(ctx)?;
     let mut quote = portal.payment_quote(customer, account)?;
     if quote.account_name.is_none() {
         quote.account_name = acct.and_then(|a| a.name.clone());
@@ -1227,7 +1150,7 @@ fn pay_open(
     open: bool,
     acct: Option<&tojfl_sdk::Account>,
 ) -> Result<()> {
-    let portal = ctx.portal()?;
+    let portal = guest(ctx)?;
     let mut quote = portal.payment_quote(customer, account)?;
     if quote.account_name.is_none() {
         quote.account_name = acct.and_then(|a| a.name.clone());
@@ -1357,8 +1280,7 @@ pub fn service(ctx: &Ctx) -> Result<()> {
 // --- contact --------------------------------------------------------------
 
 pub fn contact(ctx: &Ctx) -> Result<()> {
-    let portal = ctx.portal()?;
-    let c = portal.contact();
+    let c = tojfl_sdk::Contact::default();
     if ctx.fmt.json {
         ctx.fmt.print_json(&c)?;
     } else {
@@ -1388,10 +1310,10 @@ pub fn open(ctx: &Ctx, account: &Option<String>) -> Result<()> {
         .clone()
         .unwrap_or_else(|| tojfl_sdk::pages::BASE_URL.to_string());
     let url = portal_login_url(&base);
-    let acct = account.clone().or_else(|| ctx.cfg.default_account.clone());
+    let acct = account.clone().or_else(|| ctx.global.account.clone());
     open_in_browser(&url)?;
     match acct {
-        Some(a) => println!("Opened {url} — log in and select account {a}."),
+        Some(a) => println!("Opened {url}: log in and select account {a}."),
         None => println!("Opened {url} in your browser."),
     }
     Ok(())
@@ -1415,71 +1337,115 @@ pub fn config_cmd(ctx: &Ctx, cmd: &ConfigCmd) -> Result<()> {
             let existing = Config::load()?;
             let path = existing.save()?;
             println!("✓ Wrote config to {}", path.display());
-            println!("Edit it to set your username, or run `tojfl auth login --save`.");
+            println!("Sign a profile in with `tojfl profiles add <NAME>` and `tojfl auth login --profile <NAME>`.");
             Ok(())
         }
-        ConfigCmd::Show => {
-            if ctx.fmt.json {
-                ctx.fmt.print_json(&ctx.cfg)?;
-            } else {
-                ctx.fmt.print_kv(
-                    "Configuration",
-                    &[
-                        ("Username", opt(&ctx.cfg.username)),
-                        ("Default account", opt(&ctx.cfg.default_account)),
-                        ("Base URL", opt(&ctx.cfg.base_url)),
-                        ("Output", opt(&ctx.cfg.output)),
-                        (
-                            "Password in keychain",
-                            config::keychain_get()
-                                .ok()
-                                .flatten()
-                                .map(|_| "yes".to_string())
-                                .unwrap_or_else(|| "no".to_string()),
-                        ),
-                    ],
-                );
-            }
-            Ok(())
-        }
-        ConfigCmd::Set { key, value } => config_set(key, Some(value)),
-        ConfigCmd::Unset { key } => config_set(key, None),
-        ConfigCmd::SetPassword => {
-            let pw = prompt_password("Portal password: ")?;
-            config::keychain_set(&pw)?;
-            println!("✓ Password stored in the OS keychain.");
-            Ok(())
-        }
-        ConfigCmd::ClearPassword => {
-            config::keychain_clear()?;
-            println!("✓ Password removed from the OS keychain.");
-            Ok(())
-        }
+        ConfigCmd::Show => config_show(ctx),
+        ConfigCmd::Set { key, value } => config_set(ctx, key, Some(value)),
+        ConfigCmd::Unset { key } => config_set(ctx, key, None),
+        ConfigCmd::SetPassword => Ok(crate::auth::set_password(ctx.common, ctx.account()?)?),
+        ConfigCmd::ClearPassword => Ok(crate::auth::clear_password(ctx.common, ctx.account()?)?),
     }
 }
 
-/// Set (or, with `value: None`, clear) a config key and persist the file.
-/// Loads the on-disk config so transient CLI overrides aren't written back.
-fn config_set(key: &str, value: Option<&str>) -> Result<()> {
-    let mut cfg = Config::load()?;
-    apply_config_key(&mut cfg, key, value)?;
-    let path = cfg.save()?;
-    let verb = if value.is_some() { "Set" } else { "Cleared" };
-    println!("✓ {verb} {key} in {}", path.display());
+/// The shared settings, and with `--profile` the profile's own. No keychain read.
+fn config_show(ctx: &Ctx) -> Result<()> {
+    let profile = match &ctx.global.profile.profile {
+        Some(_) => Some(ctx.account()?),
+        None => None,
+    };
+    let (username, account) = match profile {
+        Some(a) => (
+            a.configured_username(),
+            a.portal_cfg.default_account.clone(),
+        ),
+        None => (None, None),
+    };
+    if ctx.fmt.json {
+        // The keys of 0.5, with `username` and `default_account` the profile's (null
+        // without --profile), and `profile` beside them.
+        let v = serde_json::json!({
+            "username": username,
+            "default_account": account,
+            "base_url": ctx.cfg.base_url,
+            "output": ctx.cfg.output,
+            "timeout_secs": ctx.cfg.timeout_secs,
+            "auto_login": ctx.cfg.auto_login,
+            "profile": profile.map(|a| a.name().as_str()),
+        });
+        ctx.fmt.print_json(&v)?;
+    } else {
+        let mut pairs = vec![
+            ("Base URL", opt(&ctx.cfg.base_url)),
+            ("Output", opt(&ctx.cfg.output)),
+            ("Timeout (s)", opt(&ctx.cfg.timeout_secs)),
+            ("Auto login", opt(&ctx.cfg.auto_login)),
+        ];
+        if let Some(a) = profile {
+            pairs.push(("Profile", a.name().to_string()));
+            pairs.push(("Username", opt(&username)));
+            pairs.push(("Default account", opt(&account)));
+        }
+        ctx.fmt.print_kv("Configuration", &pairs);
+    }
     Ok(())
 }
 
-/// Apply a single key/value to a [`Config`] in memory, validating the key and
+/// The keys each profile has of its own.
+fn is_profile_key(key: &str) -> bool {
+    matches!(key, "account" | "default_account" | "username")
+}
+
+/// Set (or, with `value: None`, clear) a config key: a shared one in the TOML, a
+/// profile's in its settings.
+fn config_set(ctx: &Ctx, key: &str, value: Option<&str>) -> Result<()> {
+    let verb = if value.is_some() { "Set" } else { "Cleared" };
+    if is_profile_key(key) {
+        let account = ctx.account()?;
+        match key {
+            "username" => {
+                // An adopted password says whose it is only by the name that changes.
+                account.record_owner()?;
+                config::set_username(&account.profile, value)?;
+            }
+            _ => config::set_default_account(&account.profile, value)?,
+        }
+        println!("✓ {verb} {key} of profile `{}`", account.name());
+        return Ok(());
+    }
+    if ctx.global.profile.profile.is_some() {
+        return Err(CliError::Usage(format!(
+            "`{key}` is shared by every profile, so it takes no --profile"
+        ))
+        .into());
+    }
+    let mut checked = Config::default();
+    apply_config_key(&mut checked, key, value)?;
+    let mut path = None;
+    config::store().update(|_: &mut serde_json::Value| {
+        let mut cfg = config::legacy_toml()?;
+        apply_config_key(&mut cfg, key, value).map_err(crate::errors::to_cli_error)?;
+        path = Some(cfg.save().map_err(crate::errors::cli)?);
+        Ok(())
+    })?;
+    if let Some(path) = path {
+        println!("✓ {verb} {key} in {}", path.display());
+    }
+    Ok(())
+}
+
+/// Apply a single shared key/value to a [`Config`] in memory, validating the key and
 /// value. Kept pure (no IO) so it's unit-testable. Password is intentionally not
-/// settable here — use `config set-password` (it belongs in the keychain).
+/// settable here — use `config set-password --profile <NAME>`.
 fn apply_config_key(cfg: &mut Config, key: &str, value: Option<&str>) -> Result<()> {
     let usage = |m: String| -> anyhow::Error { tojfl_sdk::Error::Invalid(m).into() };
     match key {
-        // `account` is the piekstra-cli/1 spec key (DESIGN.md §1.2); accept the
-        // `default_account` field name as an alias.
-        "account" | "default_account" => cfg.default_account = value.map(String::from),
-        "username" => cfg.username = value.map(String::from),
-        "base_url" => cfg.base_url = value.map(String::from),
+        "base_url" => {
+            if let Some(url) = value {
+                pk_cli_core::transport::require_secure_url(url)?;
+            }
+            cfg.base_url = value.map(String::from)
+        }
         "output" => {
             if let Some(v) = value {
                 if !matches!(v, "table" | "json" | "csv") {
@@ -1508,8 +1474,8 @@ fn apply_config_key(cfg: &mut Config, key: &str, value: Option<&str>) -> Result<
         }
         other => {
             return Err(usage(format!(
-                "unknown config key '{other}' (settable: account, username, base_url, \
-                 output, timeout_secs, auto_login)"
+                "unknown config key '{other}' (shared: base_url, output, timeout_secs, \
+                 auto_login; a profile's, with --profile: account, username)"
             )));
         }
     }
@@ -1517,41 +1483,6 @@ fn apply_config_key(cfg: &mut Config, key: &str, value: Option<&str>) -> Result<
 }
 
 // --- helpers --------------------------------------------------------------
-
-fn resolve_password(args: &LoginArgs) -> Result<String> {
-    if let Ok(pw) = std::env::var("TOJFL_PASSWORD") {
-        if !pw.is_empty() {
-            return Ok(pw);
-        }
-    }
-    if args.password_stdin {
-        let mut buf = String::new();
-        std::io::stdin().read_to_string(&mut buf)?;
-        return Ok(buf.trim_end_matches(['\n', '\r']).to_string());
-    }
-    // Non-interactive callers (cron, a dashboard) have no TTY to prompt at, so
-    // fall back to a stored keychain password. Interactive users still get the
-    // prompt, so they can enter a new password (e.g. after a portal change).
-    if !std::io::stdin().is_terminal() {
-        if let Ok(Some(pw)) = config::keychain_get() {
-            return Ok(pw);
-        }
-    }
-    prompt_password("Portal password: ")
-}
-
-fn prompt_password(prompt: &str) -> Result<String> {
-    rpassword::prompt_password(prompt).context("reading password")
-}
-
-fn prompt_line(prompt: &str) -> Result<String> {
-    use std::io::Write;
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s)?;
-    Ok(s.trim().to_string())
-}
 
 fn open_in_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
@@ -1761,11 +1692,11 @@ mod tests {
     fn apply_config_key_sets_clears_and_validates() {
         let mut cfg = Config::default();
 
-        // Spec key `account` and the `default_account` alias both set the field.
-        apply_config_key(&mut cfg, "account", Some("000000")).unwrap();
-        assert_eq!(cfg.default_account.as_deref(), Some("000000"));
-        apply_config_key(&mut cfg, "default_account", None).unwrap();
-        assert_eq!(cfg.default_account, None);
+        // A profile's keys are not the TOML's.
+        assert!(apply_config_key(&mut cfg, "account", Some("000000")).is_err());
+        assert!(apply_config_key(&mut cfg, "username", Some("x")).is_err());
+        assert!(apply_config_key(&mut cfg, "base_url", Some("http://portal.invalid")).is_err());
+        apply_config_key(&mut cfg, "base_url", Some("https://portal.invalid")).unwrap();
 
         apply_config_key(&mut cfg, "output", Some("csv")).unwrap();
         assert_eq!(cfg.output.as_deref(), Some("csv"));
@@ -1782,46 +1713,5 @@ mod tests {
         // Unknown key is a usage error.
         assert!(apply_config_key(&mut cfg, "password", Some("x")).is_err());
         assert!(apply_config_key(&mut cfg, "nope", Some("x")).is_err());
-    }
-
-    #[test]
-    fn a_forget_that_could_not_remove_the_connector_token_is_a_keychain_failure() {
-        use pk_cli_core::CliError;
-        let denied = Err(CliError::Keychain("denied".into()));
-        let e = super::finish_forget::<String>(Ok(()), denied, Ok(())).unwrap_err();
-        let family = e.downcast_ref::<CliError>().expect("a family error");
-        assert!(matches!(family, CliError::Keychain(_)), "{family}");
-        let says = family.to_string();
-        assert!(says.contains("connector token"), "{says}");
-        assert!(says.contains("`tojfl auth logout --forget`"), "{says}");
-        assert!(says.contains("denied"), "{says}");
-    }
-
-    #[test]
-    fn no_failure_of_a_forget_hides_another() {
-        use pk_cli_core::CliError;
-        let says = super::finish_forget(
-            Err(anyhow::anyhow!("no portal")),
-            Err(CliError::Keychain("denied".into())),
-            Err("locked".to_string()),
-        )
-        .unwrap_err()
-        .to_string();
-        for cause in ["no portal", "denied", "locked"] {
-            assert!(says.contains(cause), "{says}");
-        }
-        let says = super::finish_forget(Ok(()), Ok(true), Err("locked".to_string()))
-            .unwrap_err()
-            .to_string();
-        assert!(says.contains("locked"), "{says}");
-    }
-
-    #[test]
-    fn a_forget_says_whether_it_removed_a_token() {
-        assert!(super::finish_forget::<String>(Ok(()), Ok(true), Ok(())).unwrap());
-        assert!(!super::finish_forget::<String>(Ok(()), Ok(false), Ok(())).unwrap());
-        let json = super::logout_json(true, true);
-        assert_eq!(json["connector_token_removed"], true);
-        assert_eq!(super::logout_json(false, false)["forgot_password"], false);
     }
 }

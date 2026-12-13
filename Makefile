@@ -10,11 +10,13 @@ all: check
 build:
 	$(CARGO) build --workspace
 
+# `test-keys` keeps the black-box tests' keychain in files; a release has none of it.
 test:
-	$(CARGO) test --workspace
+	$(CARGO) test --workspace --features tojfl-cli/test-keys
 
 lint:
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(CARGO) clippy --workspace --all-targets --features tojfl-cli/test-keys -- -D warnings
+	$(CARGO) clippy --workspace -- -D warnings
 
 fmt:
 	$(CARGO) fmt --all
@@ -24,11 +26,19 @@ fmt-check:
 
 check: fmt-check lint test build
 
+# A plain build: no tests' key store in it, and an account command without
+# --profile stops at exit 2 before any key is read. The binary runs with a home
+# of its own; cargo keeps the real one, where rustup is.
+SMOKE_ENV = HOME=$(CURDIR)/target/smoke/home XDG_CONFIG_HOME=$(CURDIR)/target/smoke/config USERPROFILE=$(CURDIR)/target/smoke/home
 smoke:
 	$(CARGO) build --release -p tojfl-cli
-	./target/release/tojfl --version
-	./target/release/tojfl --help >/dev/null
-	./target/release/tojfl mcp --list-tools >/dev/null
+	@! grep -aq TOJFL_TEST_KEYS target/release/tojfl
+	@! grep -aq TOJFL_TEST_NOW target/release/tojfl
+	$(SMOKE_ENV) ./target/release/tojfl --version
+	$(SMOKE_ENV) ./target/release/tojfl --help >/dev/null
+	$(SMOKE_ENV) ./target/release/tojfl mcp --list-tools >/dev/null
+	$(SMOKE_ENV) ./target/release/tojfl info >/dev/null
+	@set +e; $(SMOKE_ENV) ./target/release/tojfl balance >/dev/null 2>&1; code=$$?; set -e; test $$code -eq 2
 	@echo "smoke ok"
 
 verify: fmt-check lint test smoke

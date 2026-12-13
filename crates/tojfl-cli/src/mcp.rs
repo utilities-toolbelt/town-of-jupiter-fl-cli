@@ -6,16 +6,20 @@
 //! commands' mappers. Tests put fixtures behind [`Reads`], so nothing here needs
 //! a network or a login to test.
 //!
-//! The server signs in itself rather than through the SDK's silent refresh, which
-//! would send a refused password again on every call. It reads a credential and
-//! never writes one, and each call reads the config, so listing the tools touches
-//! no file and a server left running sees the sign-in the user does next. The
-//! config is `--config` or the OS config path, never `./tojfl.toml`: a client can
-//! start this server in any project, and a file there could send the password to
-//! another host.
+//! With `--profile` the server reads as that profile, also after a rename: its stored
+//! session, and when that has ended its stored password, sent through the commands'
+//! one place for it (`signin`), so a password the portal refused is not sent again,
+//! also after a restart, until a person acts. Without `--profile`, and only while no
+//! profile exists at all, it uses the Claude Desktop extension's `$TOJFL_USERNAME` and
+//! `$TOJFL_PASSWORD`, keeps the session in memory, and keeps what came of each try of
+//! the password in the vault ([`environment`]). Each call reads the config, so listing
+//! the tools touches no file and a server left running sees the sign-in the user does
+//! next. The shared settings are `--config` or the OS config path, never
+//! `./tojfl.toml`: a client can start this server in any project, and a file there
+//! could send the password to another host.
 //!
 //! Which account the portal reports is state on the session, which commands and
-//! other servers share through the session file. So every read names its account,
+//! other servers of the profile share through its stored session. So every read names its account,
 //! is checked against the account the portal then reports, and leaves the session
 //! on the account it found ([`scoped`]).
 //!
@@ -29,68 +33,111 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+use pk_cli_config::profile::{Pinned, ProfileArg};
 use pk_cli_core::CliError as AppError;
 use pk_cli_mcp::Server;
-use pk_cli_secrets::{CredentialStore, KeychainRead, Secret, SecretResolver, SecretSpec};
+use pk_cli_secrets::Secret;
 use pk_cli_utility::mcp::{UtilityAccount, UtilitySource, UtilityTools};
 use pk_cli_utility::{Payment, Statement, UsagePeriod, UtilitySummary};
 use tojfl_sdk::accounts::same_number;
 use tojfl_sdk::{
-    config, Bill, Config, Error as SdkError, LinkedAccount, Money, Portal, ServiceInfo, Summary,
+    Bill, Config, Error as SdkError, LinkedAccount, Money, Portal, Renew, ServiceInfo, Summary,
     Transaction, UsageRecord,
 };
 
 use crate::cli::GlobalOpts;
 use crate::commands;
+use crate::config::Config as Profiles;
+use crate::credentials::Store;
+use crate::environment;
+use crate::signin::{self, Account};
+use crate::BIN;
 
-/// The password's environment variable, read before the keychain, so a Claude
-/// Desktop extension can pass what its settings hold.
+/// The extension's password, passed from its settings.
 const PASSWORD_ENV: &str = "TOJFL_PASSWORD";
+/// The extension's username, passed beside it.
+const USERNAME_ENV: &str = "TOJFL_USERNAME";
 
-/// What a person runs when no password is stored or it has been refused.
-const SIGN_IN: &str = "tojfl auth login --save";
+/// The username of the extension's login, when `tojfl mcp` without `--profile` would
+/// act for it: both variables set, and no profile in the config at all.
+fn environment_login() -> Result<Option<String>, AppError> {
+    let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    match (set(USERNAME_ENV), set(PASSWORD_ENV)) {
+        (Some(username), Some(_)) if Profiles::load()?.profiles.is_empty() => Ok(Some(username)),
+        _ => Ok(None),
+    }
+}
 
-/// The tools `tojfl mcp` serves.
-pub fn tools(global: &GlobalOpts) -> UtilityTools<JupiterSource<LivePortal>> {
-    let present = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
+/// The tools `tojfl mcp` serves, for the login of `--profile`. Without one, and only
+/// while no profile exists at all, for the login `$TOJFL_USERNAME` and `$TOJFL_PASSWORD`
+/// give: the Claude Desktop extension's, which passes `--profile` empty when its field
+/// is.
+pub fn tools(global: &GlobalOpts) -> Result<UtilityTools<JupiterSource<LivePortal>>, AppError> {
+    let present = |value: &Option<String>| value.clone().filter(|v| !v.trim().is_empty());
+    let given = present(&global.profile.profile);
+    let profiles = Profiles::load()?.profiles;
+    let login = match (given, environment_login()?) {
+        (None, Some(username)) => Login::Environment(username),
+        (given, _) => Login::Profile(Pinned::at_start(given.as_deref(), || {
+            Ok(Profiles::load()?.profiles)
+        })),
+    };
+    let acting = match &login {
+        Login::Environment(username) => Some(format!(
+            "These tools act for the portal login {username}, from the settings of the program \
+             that started this server."
+        )),
+        Login::Profile(pinned) => pinned.name(&profiles).map(|name| {
+            format!("These tools act for the portal login of the tojfl profile `{name}`.")
+        }),
+    };
+    let environment = matches!(login, Login::Environment(_));
     let source = JupiterSource {
         portal: LivePortal {
             config_path: present(&global.config),
-            username: present(&global.username),
             base_url: present(&global.base_url),
             account: present(&global.account),
-            refused: Mutex::default(),
+            login,
+            session: Mutex::default(),
         },
     };
-    with_source(source, std::env::var_os(PASSWORD_ENV).is_some())
+    Ok(with_source(source, environment, acting))
 }
 
 fn with_source<R: Reads>(
     source: JupiterSource<R>,
     password_in_env: bool,
+    acting: Option<String>,
 ) -> UtilityTools<JupiterSource<R>> {
+    let about = "Town of Jupiter utility access here is read-only: no tool can make a payment \
+                 or change anything. Bills are statements, whose paid state is not reported. \
+                 Payments come from the portal's ledger and may be marked pending. Usage is by \
+                 the periods the portal reports, in its units. On a login with several accounts \
+                 and no default, a call that names no account reads the first one linked.";
+    let about = match acting {
+        Some(acting) => format!("{acting} {about}"),
+        None => about.to_string(),
+    };
     let mut server = Server::new(
         "tojfl",
         env!("CARGO_PKG_VERSION"),
         "Town of Jupiter Utilities",
         "jupiter",
     )
-    .sign_in_command(SIGN_IN)
-    .instructions(
-        "Town of Jupiter utility access here is read-only: no tool can make a payment or change \
-         anything. Bills are statements, whose paid state is not reported. Payments come from \
-         the portal's ledger and may be marked pending. Usage is by the periods the portal \
-         reports, in its units. On a login with several accounts and no default, a call that \
-         names no account reads the first one linked.",
-    );
-    // The keychain is not read while the variable is set, and a Claude Desktop
-    // extension bundles its binary, so `tojfl auth login` would fix nothing.
+    .sign_in_command(format!("{BIN} auth login --profile <NAME>"))
+    .instructions(about)
+    .with_profiles();
+    // The password is the extension's, and a Claude Desktop extension bundles its
+    // binary, so `tojfl auth login` would fix nothing.
     if password_in_env {
         server = server.hosted(
             "through the open-source `tojfl` tool; the password stays on the user's machine, in \
              the settings of the program that started this server",
             "ask the user to update the portal password where it is set: for the Claude Desktop \
-             extension, in its settings; otherwise $TOJFL_PASSWORD",
+             extension, in its settings; otherwise $TOJFL_PASSWORD. A password the portal \
+             refused is not sent again, also after a restart, until it changes or the user runs \
+             `tojfl auth retry`. Better, the user adopts a tojfl profile (`tojfl profiles adopt \
+             <NAME>`) and puts its name in the extension's profile field",
         );
     }
     UtilityTools::new(server, source).metering("water use")
@@ -98,7 +145,7 @@ fn with_source<R: Reads>(
 
 /// The portal reads the tools need. `account` is the one to activate first.
 pub trait Reads {
-    /// `--account`, or the config's `default_account`.
+    /// `--account`, or the profile's default account.
     fn default_account(&self) -> Result<Option<String>, AppError>;
     fn accounts(&self) -> Result<Vec<LinkedAccount>, AppError>;
     fn summary(&self, account: &str) -> Result<Summary, AppError>;
@@ -108,93 +155,29 @@ pub trait Reads {
     fn usage(&self, account: &str) -> Result<Vec<UsageRecord>, AppError>;
 }
 
-/// `Reads` over the portal. An SDK [`Portal`] holds a `RefCell` and is built per
-/// call from the config as it stands.
+/// Whose login the tools use.
+pub enum Login {
+    /// The login of a tojfl profile, the one `--profile` names, also after a rename.
+    Profile(Pinned),
+    /// The extension's: `$TOJFL_USERNAME` with `$TOJFL_PASSWORD`. Only what came of the
+    /// password's last try is stored ([`environment`]).
+    Environment(String),
+}
+
+/// `Reads` over the portal. An SDK [`Portal`] is built per call from the config as it
+/// stands.
 pub struct LivePortal {
     /// `--config`.
     config_path: Option<String>,
-    /// `--username` or `$TOJFL_USERNAME`, which win over the config.
-    username: Option<String>,
     /// `--base-url`.
     base_url: Option<String>,
     /// `--account`.
     account: Option<String>,
-    /// Held across every read, not just a sign-in: which account the portal
-    /// reports is state on the session, so one call must not select an account
-    /// while another is reading.
-    refused: Mutex<Refused>,
-}
-
-/// The login the portal last refused.
-#[derive(Default)]
-struct Refused(Option<(String, Secret)>);
-
-impl Refused {
-    /// Sign in, unless this password was already refused for this username. A
-    /// running server left with a stale password cannot lock the login by
-    /// retrying it: the next call that finds a different one tries that. Only a
-    /// refusal lands here; the portal being down does not.
-    fn sign_in(
-        &mut self,
-        username: &str,
-        password: Secret,
-        login: impl FnOnce(&str, &str) -> Result<(), SdkError>,
-    ) -> Result<(), AppError> {
-        let refused = self.0.as_ref();
-        if refused.is_some_and(|(u, p)| u == username && p.expose() == password.expose()) {
-            return Err(AppError::Auth(
-                "the portal refused this password on an earlier call, so it was not sent again"
-                    .into(),
-            ));
-        }
-        match login(username, password.expose()) {
-            Ok(()) => {
-                self.0 = None;
-                Ok(())
-            }
-            Err(e) => {
-                if matches!(e, SdkError::Auth(_)) {
-                    self.0 = Some((username.to_string(), password));
-                }
-                Err(cli_error(e))
-            }
-        }
-    }
-}
-
-/// Whether a server with no live session may sign in. A password in the variable
-/// is the extension's way of signing in; a stored one signs in only where a
-/// session existed, so a deliberate `tojfl auth logout` stays logged out, as it
-/// does for the commands. `auto_login = false` holds either way.
-fn may_sign_in(auto_login: Option<bool>, had_session: bool, password_in_env: bool) -> bool {
-    auto_login.unwrap_or(true) && (had_session || password_in_env)
-}
-
-/// The family's secret precedence, the variable and then the keychain, and then
-/// the config's `password`, which the commands also accept.
-fn resolve_password(
-    keychain: &impl KeychainRead,
-    env: &str,
-    in_config: Option<&str>,
-) -> Result<Secret, AppError> {
-    let spec = SecretSpec::new(config::KEYRING_USER)
-        .env(env)
-        .remedy(format!("`{SIGN_IN}`"));
-    let found = SecretResolver::new(keychain)
-        .resolve(&spec)
-        // A variable set but empty is a usage error on a command line. Here no
-        // tool argument can fix it, and the model would be told to try another.
-        .map_err(|e| match e {
-            AppError::Usage(message) => AppError::Auth(message),
-            other => other,
-        })?;
-    match found {
-        Some(resolved) => Ok(resolved.secret),
-        None => in_config
-            .filter(|p| !p.is_empty())
-            .map(Secret::new)
-            .ok_or_else(|| AppError::Auth("no portal password is stored".into())),
-    }
+    login: Login,
+    /// The extension's session, with the username it is for. Held across every read,
+    /// not just a sign-in: which account the portal reports is state on the session, so
+    /// one call must not select an account while another is reading.
+    session: Mutex<Option<(String, Vec<String>)>>,
 }
 
 /// The commands' mapping, but for a config error, which the commands call a
@@ -202,75 +185,102 @@ fn resolve_password(
 fn cli_error(e: SdkError) -> AppError {
     match e {
         SdkError::Config(message) => AppError::Other(message),
-        other => crate::to_cli_error(&anyhow::Error::from(other)),
+        other => crate::errors::cli(other),
+    }
+}
+
+/// The extension's sign-in: its password from the variable alone, sent through the
+/// record in the vault.
+struct EnvironmentRenew<'a> {
+    username: &'a str,
+    store: &'a Store,
+}
+
+impl Renew for EnvironmentRenew<'_> {
+    fn renew(&self, portal: &Portal<'_>) -> tojfl_sdk::Result<()> {
+        let password = match std::env::var(PASSWORD_ENV) {
+            Ok(v) if !v.is_empty() => Secret::new(v),
+            // A credential problem, which no tool argument can fix.
+            _ => {
+                return Err(SdkError::Caller(AppError::Auth(format!(
+                    "{PASSWORD_ENV} is not set, or empty"
+                ))))
+            }
+        };
+        environment::send(
+            self.store,
+            self.username,
+            &password,
+            signin::now(),
+            |password| {
+                portal
+                    .sign_in(self.username, password.expose())
+                    .map_err(signin::unsigned)
+            },
+        )
+        .map_err(SdkError::Caller)
     }
 }
 
 impl LivePortal {
+    /// The shared settings, with `--base-url`; no account is selected by the SDK.
     fn config(&self) -> Result<Config, SdkError> {
         let mut cfg = match &self.config_path {
             Some(path) => Config::load_from(Path::new(path))?,
             None => Config::load_default()?,
         };
-        if self.username.is_some() {
-            cfg.username.clone_from(&self.username);
-        }
         if self.base_url.is_some() {
             cfg.base_url.clone_from(&self.base_url);
         }
-        if self.account.is_some() {
-            cfg.default_account.clone_from(&self.account);
-        }
         // Commands treat a blank in the file as a value; here it would only be
         // a confusing error from the portal.
-        for value in [
-            &mut cfg.username,
-            &mut cfg.base_url,
-            &mut cfg.default_account,
-        ] {
-            value.take_if(|v| v.is_empty());
-        }
+        cfg.base_url.take_if(|v| v.trim().is_empty());
+        crate::credentials::test_portal_only(cfg.base_url.as_deref()).map_err(SdkError::Caller)?;
         Ok(cfg)
     }
 
-    fn read<T>(&self, op: impl Fn(&Portal) -> Result<T, SdkError>) -> Result<T, AppError> {
-        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut cfg = self.config().map_err(cli_error)?;
-        let auto_login = cfg.auto_login;
-        // Off in the SDK, so the one sign-in is the one below, which remembers a
-        // refusal.
-        cfg.auto_login = Some(false);
-        // Also off: `scoped` selects, only when it has to, and selects back.
-        cfg.default_account = None;
-        let mut portal = Portal::new(&cfg).map_err(cli_error)?;
-        let had_session = portal.has_saved_session();
-        // The username was changed since the session was saved, as the settings
-        // of a Claude Desktop extension can be. Its cookies would still answer,
-        // with the other login's accounts.
-        if portal.session_is_another_login() {
-            portal = Portal::without_session(&cfg).map_err(cli_error)?;
-        }
-        match op(&portal) {
-            Err(SdkError::NotAuthenticated)
-                if may_sign_in(
-                    auto_login,
-                    had_session,
-                    std::env::var_os(PASSWORD_ENV).is_some(),
-                ) =>
-            {
-                let username = portal
-                    .username()
-                    .filter(|u| !u.is_empty())
-                    .ok_or_else(|| AppError::Auth("no portal username is configured".into()))?;
-                let keychain = CredentialStore::new(config::KEYRING_SERVICE);
-                let password = resolve_password(&keychain, PASSWORD_ENV, cfg.password.as_deref())?;
-                refused.sign_in(&username, password, |u, p| {
-                    portal.login(u, p).map(|_saved_to| ())
-                })?;
-                op(&portal).map_err(cli_error)
+    fn read<T>(&self, op: impl Fn(&Portal<'_>) -> Result<T, SdkError>) -> Result<T, AppError> {
+        let mut kept = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let cfg = self.config().map_err(cli_error)?;
+        let profiles = Profiles::load()?;
+        let pinned = match &self.login {
+            Login::Profile(pinned) => pinned,
+            Login::Environment(username) => {
+                // A profile made since the server started ends the extension's login: the
+                // record of its password went with it, so nothing may be sent on it now.
+                if !profiles.profiles.is_empty() {
+                    ProfileArg::new(None).require(&profiles.profiles, BIN)?;
+                }
+                let mut cfg = cfg;
+                // Off: `scoped` selects, only when it has to, and selects back.
+                cfg.default_account = None;
+                let cookies = match kept.as_ref() {
+                    Some((u, cookies)) if u == username => cookies.clone(),
+                    _ => Vec::new(),
+                };
+                // A session for another username must not outlive a switch.
+                *kept = None;
+                let store = Store::open()?;
+                let renew = EnvironmentRenew {
+                    username,
+                    store: &store,
+                };
+                let portal = Portal::with_session(&cfg, &cookies)
+                    .map_err(cli_error)?
+                    .renewing(&renew);
+                let done = op(&portal).map_err(cli_error);
+                if portal.has_session() {
+                    *kept = Some((username.clone(), portal.session_cookies()));
+                }
+                return done;
             }
-            other => other.map_err(cli_error),
-        }
+        };
+        let profile = pinned.now(&profiles.profiles, BIN)?;
+        let mut account = Account::new(&profiles, profile, &cfg, None)?;
+        // Off: `scoped` selects, only when it has to, and selects back.
+        account.portal_cfg.default_account = None;
+        let portal = account.portal()?;
+        op(&portal).map_err(cli_error)
     }
 }
 
@@ -281,7 +291,7 @@ trait ActiveAccount {
     fn select(&self, account: &str) -> Result<(), SdkError>;
 }
 
-impl ActiveAccount for Portal {
+impl ActiveAccount for Portal<'_> {
     fn reported(&self) -> Result<Option<String>, SdkError> {
         self.reported_account()
     }
@@ -350,7 +360,7 @@ impl LivePortal {
     fn read_account<T>(
         &self,
         account: &str,
-        op: impl Fn(&Portal) -> Result<T, SdkError>,
+        op: impl Fn(&Portal<'_>) -> Result<T, SdkError>,
     ) -> Result<T, AppError> {
         self.read(|portal| scoped(portal, account, || op(portal)))
     }
@@ -358,31 +368,41 @@ impl LivePortal {
 
 impl Reads for LivePortal {
     fn default_account(&self) -> Result<Option<String>, AppError> {
-        Ok(self.config().map_err(cli_error)?.default_account)
+        if let Some(account) = &self.account {
+            return Ok(Some(account.clone()));
+        }
+        match &self.login {
+            Login::Environment(_) => Ok(None),
+            Login::Profile(pinned) => {
+                let profiles = Profiles::load()?;
+                let profile = pinned.now(&profiles.profiles, BIN)?;
+                crate::config::default_account(&profiles, &profile)
+            }
+        }
     }
 
     fn accounts(&self) -> Result<Vec<LinkedAccount>, AppError> {
-        self.read(Portal::list_accounts)
+        self.read(|p| p.list_accounts())
     }
 
     fn summary(&self, account: &str) -> Result<Summary, AppError> {
-        self.read_account(account, Portal::summary)
+        self.read_account(account, |p| p.summary())
     }
 
     fn service(&self, account: &str) -> Result<ServiceInfo, AppError> {
-        self.read_account(account, Portal::service_info)
+        self.read_account(account, |p| p.service_info())
     }
 
     fn bills(&self, account: &str) -> Result<Vec<Bill>, AppError> {
-        self.read_account(account, Portal::bills)
+        self.read_account(account, |p| p.bills())
     }
 
     fn transactions(&self, account: &str) -> Result<Vec<Transaction>, AppError> {
-        self.read_account(account, Portal::transactions)
+        self.read_account(account, |p| p.transactions())
     }
 
     fn usage(&self, account: &str) -> Result<Vec<UsageRecord>, AppError> {
-        self.read_account(account, Portal::usage)
+        self.read_account(account, |p| p.usage())
     }
 }
 

@@ -12,6 +12,14 @@ authors.workspace = true
 name = "tojfl"
 path = "src/main.rs"
 
+[features]
+# The black-box tests' keychain in files. Never in a release.
+test-keys = []
+
+[[test]]
+name = "sign_in"
+required-features = ["test-keys"]
+
 [dependencies]
 tojfl-sdk = { path = "../tojfl-sdk" }
 clap.workspace = true
@@ -28,7 +36,13 @@ pk-cli-utility.workspace = true
 pk-cli-documents.workspace = true
 pk-cli-mcp.workspace = true
 pk-cli-secrets.workspace = true
+pk-cli-config.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
+assert_cmd.workspace = true
 # The MCP profile's conformance checks, for the tests only.
 pk-cli-mcp = { workspace = true, features = ["test-util"] }

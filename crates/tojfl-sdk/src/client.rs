@@ -64,6 +64,26 @@ fn require_secure_hop(current: &Url, next: &Url) -> Result<()> {
     Ok(())
 }
 
+/// An error status on the login post that says the form was not processed: refused
+/// before the application (400, 403, 404, 429) or a gateway's (502, 503, 504). Any
+/// other, a 500 above all, came after the application read the password.
+fn unjudged(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 403 | 404 | 429 | 502 | 503 | 504)
+}
+
+/// What came of posting the login form ([`Client::post_login`]).
+#[derive(Debug)]
+pub enum Posted {
+    /// The page the post ended on.
+    Answered(String),
+    /// The password did not reach the portal, or the portal refused the post with an
+    /// error status before it judged anything (400, 403, 404, 429, 502, 503, 504).
+    NotSent(Error),
+    /// The password went out, and no page says what came of it, or a 500 or another
+    /// 5xx but 502-504 came after the portal read it.
+    Unanswered(Error),
+}
+
 /// A cookie-aware HTTP client bound to a single portal base URL.
 pub struct Client {
     http: HttpClient,
@@ -246,6 +266,60 @@ impl Client {
         Ok(self.post_form(path, form)?.text()?)
     }
 
+    /// POST the login form once, never again on a failure: each send of a password
+    /// can count toward the account's lock. Then follow redirects as GET and return
+    /// the final body text.
+    ///
+    /// [`Posted::NotSent`]: the password did not reach the portal, or the portal
+    /// answered the post itself with an error status that judges nothing (400, 403,
+    /// 404, 429, 502, 503, 504). [`Posted::Unanswered`]: it went out and no page came
+    /// back that says what came of it, or a 500 or another 5xx but 502-504.
+    pub fn post_login(&self, path: &str, form: &[(String, String)]) -> Posted {
+        let url = match self.url(path) {
+            Ok(url) => url,
+            Err(e) => return Posted::NotSent(e),
+        };
+        if url.origin() != self.base.origin() {
+            return Posted::NotSent(Error::Portal(format!(
+                "refusing to post a form to {}: it is not the portal",
+                url.origin().ascii_serialization()
+            )));
+        }
+        let resp = match self.http.post(url.clone()).form(form).send() {
+            Ok(resp) => resp,
+            Err(e) if e.is_connect() || e.is_builder() => return Posted::NotSent(e.into()),
+            Err(e) => return Posted::Unanswered(e.into()),
+        };
+        self.record_cookies(&resp);
+        let status = resp.status();
+        if status.is_client_error() || status.is_server_error() {
+            let e = resp.error_for_status().err().map_or_else(
+                || Error::Portal(format!("the portal answered the sign-in with {status}")),
+                Error::from,
+            );
+            return match unjudged(status) {
+                true => Posted::NotSent(e),
+                // The application read the form and then failed: it may have counted
+                // the password.
+                false => Posted::Unanswered(e),
+            };
+        }
+        let after = || -> Result<String> {
+            let (mut resp, mut current, mut hops) = (resp, url, 0);
+            while resp.status().is_redirection() && hops < MAX_REDIRECTS {
+                current = self.redirect_target(&resp, &current)?;
+                resp = self.send_retrying(|| self.http.get(current.clone()))?;
+                self.record_cookies(&resp);
+                hops += 1;
+            }
+            Ok(resp.error_for_status()?.text()?)
+        };
+        match after() {
+            Ok(body) => Posted::Answered(body),
+            Err(e) => Posted::Unanswered(e),
+        }
+    }
+
     fn redirect_target(&self, resp: &Response, current: &Url) -> Result<Url> {
         let loc = resp
             .headers()
@@ -386,6 +460,30 @@ mod tests {
         let err = client.get("/start").unwrap_err();
         assert!(matches!(err, Error::Portal(_)), "{err}");
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// A 500 to the login post may come after the password was read; a gateway's
+    /// status or a refusal before the form was processed judged nothing.
+    #[test]
+    fn an_error_status_on_the_login_post_is_judged_by_where_it_came_from() {
+        for (status, sent) in [
+            ("500 Internal Server Error", false),
+            ("501 Not Implemented", false),
+            ("502 Bad Gateway", true),
+            ("503 Service Unavailable", true),
+            ("504 Gateway Timeout", true),
+            ("400 Bad Request", true),
+            ("403 Forbidden", true),
+            ("404 Not Found", true),
+            ("429 Too Many Requests", true),
+        ] {
+            let (base, count) = spawn_status_server(status, 1);
+            let client = Client::new(&base, Duration::from_secs(5)).unwrap();
+            let posted = client.post_login("/Login.aspx", &[]);
+            let not_sent = matches!(posted, super::Posted::NotSent(_));
+            assert_eq!(not_sent, sent, "{status}: {posted:?}");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{status}: posted once");
+        }
     }
 
     #[test]

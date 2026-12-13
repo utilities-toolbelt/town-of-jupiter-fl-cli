@@ -21,8 +21,8 @@ docs/                # portal.md (field reference), development.md (this file)
 
 ```bash
 make build     # cargo build --workspace
-make test      # cargo test --workspace
-make lint      # cargo clippy --workspace --all-targets -- -D warnings
+make test      # cargo test --workspace --features tojfl-cli/test-keys
+make lint      # clippy with and without test-keys, -D warnings
 make fmt       # cargo fmt --all
 make check     # fmt-check + lint + test + build
 make verify    # fmt-check + lint + test + smoke (run before pushing)
@@ -37,6 +37,9 @@ make install   # cargo install --path crates/tojfl-cli
   the DNN login postback (that's how the session cookie is captured).
 - **Auth gating** (`Portal::has_session`): authenticated commands must reject
   when no session is loaded rather than scrape a public page.
+- **One send of a password per try, through `Account::send`.** The login form
+  is posted once (`Client::post_login`), and what came of it is kept by
+  `pk_cli_auth::password_guard` before the next run may send it again.
 
 ## Testing
 
@@ -48,6 +51,10 @@ re-checked on a real login.
 `crates/tojfl-cli/tests/cli_surface.rs` runs the built `tojfl` binary on
 commands that touch neither the network nor the keychain, with an empty home
 and working directory so no real config or session is read.
+`crates/tojfl-cli/tests/sign_in.rs` needs the cargo feature `test-keys`
+(`make test` passes it): the binary keeps its keychain in files when
+`TOJFL_TEST_KEYS` is set beside `XDG_CONFIG_HOME`, and signs in to a portal
+the test runs on 127.0.0.1. A release build has neither; `make smoke` checks.
 
 ## Releasing
 

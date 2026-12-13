@@ -3,7 +3,7 @@
 //! The portal is a Harris **eCARE** application hosted on **DotNetNuke (DNN)**,
 //! an ASP.NET WebForms stack. There is no documented API, so this SDK drives
 //! the same pages a browser would: it performs the DNN forms-authentication
-//! postback to log in, persists the resulting session cookie, and scrapes the
+//! postback to log in, hands the resulting session cookies to its caller, and scrapes the
 //! eCARE data pages (billing history, usage, transactions, profile) into typed
 //! models. It also automates the public one-time-payment lookup.
 //!
@@ -13,10 +13,11 @@
 //! - [`auth`], [`scrape`], [`payment`] — flows built on the above.
 //! - [`Portal`] — the ergonomic facade the CLI uses.
 //!
-//! ## Privacy
-//! Credentials come from flags, env, the OS keychain, or a local config file —
-//! never from anything in this repository. Sessions are stored under the OS
-//! state dir with owner-only permissions.
+//! ## Credentials
+//! The SDK reads no credential and stores nothing. The caller gives a
+//! [`Portal`] the session it kept, and a [`Renew`] that signs in again when that
+//! session has ended: the CLI's one place that sends a stored password, which
+//! keeps what came of each try so a refused password is not sent again.
 
 pub mod accounts;
 pub mod auth;
@@ -29,10 +30,9 @@ pub mod model;
 pub mod pages;
 pub mod payment;
 pub mod scrape;
-pub mod session;
 pub mod usage;
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::time::Duration;
 
 pub use error::{Error, Result};
@@ -45,36 +45,33 @@ pub use usage::CompareTarget;
 
 use client::Client;
 pub use config::Config;
-use session::Session;
 
-/// The ergonomic entry point: an (optionally authenticated) portal handle.
-pub struct Portal {
-    client: Client,
-    base_url: String,
-    /// Cached display username. Behind a `RefCell` so a silent `&self` session
-    /// refresh can update it if it re-authenticates as a different user.
-    username: RefCell<Option<String>>,
-    /// The username the saved session was made for, as it recorded it.
-    session_username: Option<String>,
-    /// Whether a saved session was loaded (cookies seeded) for this base URL.
-    /// A cheap, reliable gate: with no session we are definitely logged out,
-    /// so we can reject authenticated calls without a network round-trip (and
-    /// without risking a scrape of a public page that merely looks empty).
-    has_session: bool,
-    /// Account to activate before account-scoped reads (from `--account` /
-    /// config `default_account`). `None` uses whatever account is active.
-    active_account: Option<String>,
-    /// The config this handle was built from — kept so an expired session can
-    /// be silently re-authenticated from stored credentials.
-    cfg: Config,
+/// What a [`Portal`] leaves to its caller: signing in with a stored password,
+/// which only the caller may decide to send.
+pub trait Renew {
+    /// There is no session, or the portal ended it. Sign `portal` in again
+    /// ([`Portal::sign_in`]) or give it a session another command stored
+    /// ([`Portal::seed_session`]), or say why not ([`Error::Caller`]).
+    fn renew(&self, portal: &Portal<'_>) -> Result<()>;
 }
 
-/// Whether an expired/absent session should be silently refreshed: only when a
-/// session previously existed (so a deliberate `logout` stays logged out) and
-/// auto-login hasn't been disabled in config. Credential availability is checked
-/// separately at refresh time.
-fn should_refresh(has_session: bool, auto_login: Option<bool>) -> bool {
-    has_session && auto_login.unwrap_or(true)
+/// The ergonomic entry point: an (optionally authenticated) portal handle.
+pub struct Portal<'a> {
+    client: Client,
+    base_url: String,
+    /// Whether the client holds session cookies. With none we are definitely
+    /// logged out, so we can reject authenticated calls without a network
+    /// round-trip (and without risking a scrape of a public page that merely
+    /// looks empty).
+    has_session: Cell<bool>,
+    /// Account to activate before account-scoped reads (from `--account` /
+    /// the profile's `default_account`). `None` uses whatever account is active.
+    active_account: Option<String>,
+    /// The config this handle was built from, for the guest client's timeout.
+    cfg: Config,
+    /// Who signs in again when the session has ended. Without one, an ended
+    /// session is [`Error::NotAuthenticated`].
+    renew: Option<&'a dyn Renew>,
 }
 
 /// Find the linked account whose number matches `account_number`, tolerant of
@@ -102,31 +99,17 @@ fn is_past_due(balance: Option<Money>, due_date: Option<&str>, today: date::Ymd)
     owed && overdue
 }
 
-fn is_another_login(configured: Option<&str>, session: Option<&str>) -> bool {
-    configured
-        .zip(session)
-        .is_some_and(|(c, s)| !c.eq_ignore_ascii_case(s))
-}
-
-impl Portal {
-    /// Build a portal handle from config, seeding any saved session cookies so
-    /// authenticated calls work immediately if a session is still valid.
-    pub fn new(cfg: &Config) -> Result<Portal> {
-        let mut portal = Self::without_session(cfg)?;
-        if let Some(sess) = Session::load()? {
-            if sess.base_url == portal.base_url && !sess.cookies.is_empty() {
-                portal.client.seed_cookies(&sess.cookies);
-                portal.username = RefCell::new(cfg.username.clone().or(sess.username.clone()));
-                portal.session_username = sess.username;
-                portal.has_session = true;
-            }
-        }
+impl Portal<'static> {
+    /// A handle with the session cookies a caller kept, so authenticated calls
+    /// work at once if the session is still valid.
+    pub fn with_session(cfg: &Config, cookies: &[String]) -> Result<Self> {
+        let portal = Self::without_session(cfg)?;
+        portal.seed_session(cookies);
         Ok(portal)
     }
 
-    /// A handle that ignores any saved session, for signing in as a different
-    /// login: a live cookie would keep the portal from showing the login form.
-    pub fn without_session(cfg: &Config) -> Result<Portal> {
+    /// A handle with no session: for signing in, and for public pages.
+    pub fn without_session(cfg: &Config) -> Result<Self> {
         let base_url = cfg
             .base_url
             .clone()
@@ -136,12 +119,25 @@ impl Portal {
         Ok(Portal {
             client,
             base_url,
-            username: RefCell::new(cfg.username.clone()),
-            session_username: None,
-            has_session: false,
+            has_session: Cell::new(false),
             active_account: cfg.default_account.clone(),
             cfg: cfg.clone(),
+            renew: None,
         })
+    }
+}
+
+impl<'a> Portal<'a> {
+    /// This handle, with `renew` to sign in again when the session has ended.
+    pub fn renewing<'b>(self, renew: &'b dyn Renew) -> Portal<'b> {
+        Portal {
+            client: self.client,
+            base_url: self.base_url,
+            has_session: self.has_session,
+            active_account: self.active_account,
+            cfg: self.cfg,
+            renew: Some(renew),
+        }
     }
 
     /// Base URL this handle talks to.
@@ -149,95 +145,53 @@ impl Portal {
         &self.base_url
     }
 
-    /// Whether a saved session was found for this base URL when this handle was
-    /// built, whatever its state now.
-    pub fn has_saved_session(&self) -> bool {
-        self.has_session
-    }
-
-    /// Whether the saved session was made for a username other than the
-    /// configured one, so that its cookies would answer as that other login.
-    pub fn session_is_another_login(&self) -> bool {
-        is_another_login(
-            self.cfg.username.as_deref(),
-            self.session_username.as_deref(),
-        )
-    }
-
-    /// The username associated with the current session/config, if any.
-    pub fn username(&self) -> Option<String> {
-        self.username.borrow().clone()
+    /// Whether the handle holds session cookies, whatever their state.
+    pub fn has_session(&self) -> bool {
+        self.has_session.get()
     }
 
     // --- authentication ---------------------------------------------------
 
-    /// Log in and persist the session. Returns the saved-session path.
-    pub fn login(&mut self, username: &str, password: &str) -> Result<std::path::PathBuf> {
+    /// Post `password` once. On success the handle holds a session, which
+    /// [`session_cookies`](Self::session_cookies) gives for keeping.
+    pub fn sign_in(&self, username: &str, password: &str) -> std::result::Result<(), auth::Failed> {
         auth::login(&self.client, username, password)?;
-        *self.username.borrow_mut() = Some(username.to_string());
-        self.has_session = true;
-        let sess = Session {
-            cookies: self.client.snapshot_cookies(),
-            base_url: self.base_url.clone(),
-            username: Some(username.to_string()),
-            saved_at: Session::now(),
-        };
-        sess.save()
+        self.has_session.set(true);
+        Ok(())
     }
 
-    /// Whether the current (persisted) session is still authenticated.
+    /// Take session cookies that were kept, another command's sign-in among them.
+    pub fn seed_session(&self, cookies: &[String]) {
+        if !cookies.is_empty() {
+            self.client.seed_cookies(cookies);
+            self.has_session.set(true);
+        }
+    }
+
+    /// The session cookies as `name=value` strings, for keeping.
+    pub fn session_cookies(&self) -> Vec<String> {
+        self.client.snapshot_cookies()
+    }
+
+    /// Whether the session is still authenticated.
     ///
-    /// Short-circuits to `false` with no network call when no session is loaded;
+    /// Short-circuits to `false` with no network call when there is no session;
     /// otherwise confirms with the portal that the cookies are still good.
     pub fn is_authenticated(&self) -> Result<bool> {
-        if !self.has_session {
+        if !self.has_session.get() {
             return Ok(false);
         }
         auth::verify(&self.client)
-    }
-
-    /// Clear the saved session (local logout).
-    pub fn logout(&self) -> Result<()> {
-        Session::clear()
     }
 
     fn ensure_authenticated(&self) -> Result<()> {
         if self.is_authenticated()? {
             return Ok(());
         }
-        // Session absent or expired: try a silent re-login from stored
-        // credentials so long-lived callers (dashboards, cron) keep working
-        // across the portal's short session timeout.
-        if self.refresh_session()? {
-            return Ok(());
+        match self.renew {
+            Some(renew) => renew.renew(self),
+            None => Err(Error::NotAuthenticated),
         }
-        Err(Error::NotAuthenticated)
-    }
-
-    /// Attempt to silently re-establish a session using stored credentials.
-    /// Returns `Ok(true)` if a fresh session is now in place. Does nothing (and
-    /// returns `Ok(false)`) when auto-login is disabled, no prior session
-    /// existed, or no credentials are available to authenticate with.
-    fn refresh_session(&self) -> Result<bool> {
-        if !should_refresh(self.has_session, self.cfg.auto_login) {
-            return Ok(false);
-        }
-        let creds = match config::credentials(&self.cfg, None, None) {
-            Ok(c) => c,
-            Err(_) => return Ok(false), // nothing stored to re-authenticate with
-        };
-        auth::login(&self.client, &creds.username, &creds.password)?;
-        // Reflect the refreshed identity so `username()` doesn't go stale.
-        *self.username.borrow_mut() = Some(creds.username.clone());
-        // Persist the refreshed cookies so the next process starts authenticated.
-        let sess = Session {
-            cookies: self.client.snapshot_cookies(),
-            base_url: self.base_url.clone(),
-            username: Some(creds.username),
-            saved_at: Session::now(),
-        };
-        let _ = sess.save();
-        Ok(true)
     }
 
     /// Gate for account-scoped reads: require a session, then activate the
@@ -529,7 +483,7 @@ impl Portal {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_linked, is_past_due, should_refresh};
+    use super::{find_linked, is_past_due};
     use crate::model::{LinkedAccount, Money};
 
     #[test]
@@ -578,36 +532,11 @@ mod tests {
         assert!(!is_past_due(owed, None, today));
         assert!(!is_past_due(owed, Some("n/a"), today));
     }
-
-    #[test]
-    fn refresh_gate_respects_session_and_toggle() {
-        // Default (None) is enabled, but only with a prior session.
-        assert!(
-            should_refresh(true, None),
-            "expired session refreshes by default"
-        );
-        assert!(
-            !should_refresh(false, None),
-            "no prior session (e.g. after logout) must not auto-login"
-        );
-        // Explicit opt-out wins even with a session present.
-        assert!(!should_refresh(true, Some(false)));
-        assert!(should_refresh(true, Some(true)));
-        assert!(!should_refresh(false, Some(true)));
-    }
 }
 
 #[cfg(test)]
 mod portal_tests {
     use super::*;
-
-    #[test]
-    fn a_session_is_another_logins_only_when_both_names_are_known_and_differ() {
-        assert!(is_another_login(Some("a"), Some("b")));
-        assert!(!is_another_login(Some("a"), Some("A")));
-        assert!(!is_another_login(None, Some("b")));
-        assert!(!is_another_login(Some("a"), None));
-    }
 
     #[test]
     fn a_handle_without_a_session_needs_no_network_to_know_it() {
@@ -616,8 +545,11 @@ mod portal_tests {
             ..Config::default()
         };
         let portal = Portal::without_session(&cfg).unwrap();
-        assert!(!portal.has_saved_session());
-        assert!(!portal.session_is_another_login());
+        assert!(!portal.has_session());
         assert!(!portal.is_authenticated().unwrap());
+        assert!(matches!(
+            portal.list_accounts(),
+            Err(Error::NotAuthenticated)
+        ));
     }
 }
