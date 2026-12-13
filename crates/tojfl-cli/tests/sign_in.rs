@@ -20,6 +20,8 @@ enum Answer {
     Expired,
     /// Takes the post and closes the connection without an answer.
     Hang,
+    /// Takes the password and gives no session: no protected page opens.
+    NoSession,
     Busy,
 }
 
@@ -177,6 +179,7 @@ fn serve(mut stream: TcpStream, answer: Answer, live: &Mutex<String>, seen: &Mut
                 Answer::Locked => html = message("This account has been locked out."),
                 Answer::Expired => html = message("Your password has expired."),
                 Answer::Hang => return,
+                Answer::NoSession => html = "<html>Welcome</html>".into(),
                 Answer::Busy => status = "503 Service Unavailable",
             }
         }
@@ -871,4 +874,33 @@ fn the_json_of_earlier_releases_keeps_its_keys() {
     let v = json(&["--profile", "home", "--json", "auth", "logout", "--forget"]);
     assert_eq!(v["connector_token_removed"], false, "{v}");
     assert_eq!(v["forgot_password"], true, "{v}");
+}
+
+/// A post the portal took whose session opens no page is no sign-in: what came of the
+/// password is unknown, and later reads send nothing until the pause is over.
+#[test]
+fn a_password_the_portal_took_without_a_session_is_not_sent_again_at_once() {
+    let portal = Portal::start(Answer::NoSession);
+    let home = Home::adopted(&portal);
+    let t = 1_900_000_000;
+    let unknown = "password_outcome_unknown".to_string();
+    assert_eq!(home.read_at(t), (5, unknown.clone()));
+    assert_eq!(home.read_at(t + 60), (3, unknown.clone()));
+    assert_eq!(portal.sent(), 1);
+    home.read_at(t + 16 * 60);
+    assert_eq!(home.read_at(t + 40 * 60), (3, unknown));
+    assert_eq!(portal.sent(), 2);
+}
+
+/// `auth retry` with nothing on record answers so, with no terminal and no --force.
+#[test]
+fn a_retry_with_nothing_on_record_needs_no_confirmation() {
+    let portal = Portal::start(Answer::Session);
+    let home = Home::adopted(&portal);
+    let out = home
+        .tojfl(&["--profile", "home", "--json", "auth", "retry"])
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["sent"], false);
+    assert_eq!(portal.sent(), 0);
 }

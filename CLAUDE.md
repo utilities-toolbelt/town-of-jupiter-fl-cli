@@ -58,7 +58,8 @@ Authenticated (redirect to `Login` until a session cookie exists):
   (`Client::post_login`, never retried) with the login button as `__EVENTTARGET`.
   The button is a DNN LinkButton, so the target is the `$`-delimited UniqueID
   from its `__doPostBack` call (`find_postback_target`), NOT the element id. Any
-  page but the login form is a session; the form again is a refusal, `Failed::Locked`
+  page but the login form is a session once `verify()` opens a protected page
+  with it (else `Failed::Unknown`); the form again is a refusal, `Failed::Locked`
   when its message has "lock", `Failed::NeedsPerson` for an expired password. No
   page after the post, or a 500 or another 5xx but 502-504 on it, is
   `Failed::Unknown`; no connection, or 400, 403, 404, 429 or 502-504 on the post,

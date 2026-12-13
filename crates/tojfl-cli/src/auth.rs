@@ -255,12 +255,8 @@ pub fn status(common: &CommonArgs, account: &Account) -> Result<(), CliError> {
 /// `auth retry`: a person has the stored password sent once more, after a try that
 /// stops every command from doing so.
 pub fn retry(common: &CommonArgs, args: &RetryArgs, account: &Account) -> Result<(), CliError> {
-    confirm::require_confirmable(
-        args.force,
-        common.interactive(),
-        "send the stored password once more",
-    )?;
     let name = account.name();
+    // First: with nothing on record this sends nothing, and needs no confirmation.
     let stored = account.stored()?;
     let Some(block) = stored.beside.guard.record().cloned() else {
         let has_session = account.store.session(&account.profile)?.is_some();
@@ -269,6 +265,11 @@ pub fn retry(common: &CommonArgs, args: &RetryArgs, account: &Account) -> Result
             format!("nothing to retry: no failed try holds back the password of profile `{name}`")
         });
     };
+    confirm::require_confirmable(
+        args.force,
+        common.interactive(),
+        "send the stored password once more",
+    )?;
     confirm::confirm(
         args.force,
         &format!(

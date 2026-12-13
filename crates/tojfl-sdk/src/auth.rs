@@ -5,7 +5,8 @@
 //!   2. Locate the username/password inputs (their DNN-prefixed names vary).
 //!   3. POST the fields back once with our credentials and the login button as
 //!      the `__EVENTTARGET`.
-//!   4. The login form shown again is a refusal; any other page is a session.
+//!   4. The login form shown again is a refusal; any other page is a session once a
+//!      protected page opens with it.
 //!
 //! What came of the post is told apart ([`Failed`]), since a password that the
 //! portal refused must not be sent again by a run nobody watches: the caller
@@ -80,11 +81,21 @@ pub fn login(client: &Client, username: &str, password: &str) -> Result<(), Fail
         Posted::NotSent(e) => return Err(Failed::NotSent(e)),
         Posted::Unanswered(e) => return Err(Failed::Unknown(e)),
     };
-    judge(&body)
+    judge(&body)?;
+    // A post the portal took is a sign-in only once a protected page opens: one that
+    // does not would have every later command post the password again.
+    match verify(client) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Failed::Unknown(Error::Auth(
+            "the portal took the password, but the session it gave does not open its pages".into(),
+        ))),
+        Err(e) => Err(Failed::Unknown(e)),
+    }
 }
 
-/// What the page a login post ended on says. Any page but the login form is a
-/// session: the forms-auth cookie's name varies between deployments.
+/// What the page a login post ended on says. Any page but the login form may be a
+/// session, which [`verify`] then proves: the forms-auth cookie's name varies between
+/// deployments.
 fn judge(body: &str) -> Result<(), Failed> {
     if !pages::looks_like_login(body) {
         return Ok(());
