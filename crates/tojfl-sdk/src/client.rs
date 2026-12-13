@@ -77,9 +77,10 @@ pub enum Posted {
     /// The page the post ended on.
     Answered(String),
     /// The password did not reach the portal, or the portal refused the post with an
-    /// error status before it judged anything.
+    /// error status before it judged anything (400, 403, 404, 429, 502, 503, 504).
     NotSent(Error),
-    /// The password went out, and no page says what came of it.
+    /// The password went out, and no page says what came of it, or a 500 or another
+    /// 5xx but 502-504 came after the portal read it.
     Unanswered(Error),
 }
 
@@ -270,9 +271,9 @@ impl Client {
     /// the final body text.
     ///
     /// [`Posted::NotSent`]: the password did not reach the portal, or the portal
-    /// answered the post itself with an error status, which judges nothing.
-    /// [`Posted::Unanswered`]: it went out and no page came back that says what
-    /// came of it.
+    /// answered the post itself with an error status that judges nothing (400, 403,
+    /// 404, 429, 502, 503, 504). [`Posted::Unanswered`]: it went out and no page came
+    /// back that says what came of it, or a 500 or another 5xx but 502-504.
     pub fn post_login(&self, path: &str, form: &[(String, String)]) -> Posted {
         let url = match self.url(path) {
             Ok(url) => url,

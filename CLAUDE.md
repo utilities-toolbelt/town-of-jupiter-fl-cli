@@ -60,8 +60,9 @@ Authenticated (redirect to `Login` until a session cookie exists):
   from its `__doPostBack` call (`find_postback_target`), NOT the element id. Any
   page but the login form is a session; the form again is a refusal, `Failed::Locked`
   when its message has "lock", `Failed::NeedsPerson` for an expired password. No
-  page after the post is `Failed::Unknown`; no connection or an error status on the
-  post is `Failed::NotSent`. `verify()` re-checks by fetching a protected page.
+  page after the post, or a 500 or another 5xx but 502-504 on it, is
+  `Failed::Unknown`; no connection, or 400, 403, 404, 429 or 502-504 on the post,
+  is `Failed::NotSent`. `verify()` re-checks by fetching a protected page.
 - `scrape.rs` — `extract_tables()` reads every table (dropping DNN menu/script
   tables); parsers select the eCARE **GridView** by id (`is_data_grid`), then map
   columns by **header keyword matching**, stashing unrecognized columns in each

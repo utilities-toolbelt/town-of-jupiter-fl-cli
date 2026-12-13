@@ -21,9 +21,10 @@ use crate::pages;
 #[derive(Debug)]
 pub enum Failed {
     /// The password did not reach the portal, or was not judged there: no page,
-    /// no form, no connection, an error status.
+    /// no form, no connection, or 400, 403, 404, 429, 502, 503 or 504 on the post.
     NotSent(Error),
-    /// The password went out and no answer says what came of it.
+    /// The password went out and no answer says what came of it: no page after the
+    /// post, or a 500 or another 5xx but 502-504 on it.
     Unknown(Error),
     /// The login form came back: the username or password is wrong.
     Refused(String),
