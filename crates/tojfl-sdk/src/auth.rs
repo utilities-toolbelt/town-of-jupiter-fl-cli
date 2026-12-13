@@ -5,8 +5,11 @@
 //!   2. Locate the username/password inputs (their DNN-prefixed names vary).
 //!   3. POST the fields back once with our credentials and the login button as
 //!      the `__EVENTTARGET`.
-//!   4. The login form shown again is a refusal; any other page is a session once a
-//!      protected page opens with it.
+//!   4. The login form shown again is a refusal. Any other page is a session,
+//!      unless a protected page then bounces back to the login form
+//!      ([`Failed::Unknown`]). A check that fails for no connection or a 5xx
+//!      says nothing about the password: the session is kept and the next
+//!      read decides.
 //!
 //! What came of the post is told apart ([`Failed`]), since a password that the
 //! portal refused must not be sent again by a run nobody watches: the caller
