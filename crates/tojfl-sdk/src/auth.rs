@@ -111,7 +111,11 @@ fn judge(body: &str) -> Result<(), Failed> {
     let message = said.unwrap_or_else(|| {
         "invalid username or password (portal returned the login form again)".to_string()
     });
-    if lower.contains("lock") {
+    // A word of its own: "blocked", "unlocked" or "clock" is no lock.
+    let locked = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "lock" || word == "locked");
+    if locked {
         Err(Failed::Locked(message))
     } else if lower.contains("expired") || lower.contains("change your password") {
         Err(Failed::NeedsPerson(message))
@@ -173,5 +177,16 @@ mod tests {
         assert!(matches!(judge(&locked), Err(Failed::Locked(_))));
         let expired = with_message("Your password has expired.");
         assert!(matches!(judge(&expired), Err(Failed::NeedsPerson(_))));
+        // Only the word: these are refusals.
+        for said in [
+            "Requests are blocked.",
+            "Your account was unlocked.",
+            "Clock skew.",
+        ] {
+            assert!(
+                matches!(judge(&with_message(said)), Err(Failed::Refused(_))),
+                "{said}"
+            );
+        }
     }
 }
