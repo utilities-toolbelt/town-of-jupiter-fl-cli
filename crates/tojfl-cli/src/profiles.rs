@@ -34,7 +34,10 @@ impl ProfileHost for Host<'_> {
     }
 
     /// Once a profile exists, the extension's login is no longer used (`tojfl mcp`
-    /// without `--profile` then refuses), so what came of its last try goes.
+    /// without `--profile` then refuses), so a record of its last try that holds no
+    /// block goes. One that holds a block stays: the last profile can be removed again,
+    /// and the refused password must stay stopped. `auth retry`, `auth reset` or other
+    /// credentials in the extension remove it.
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
         update_in(
             &config::store(),
@@ -45,7 +48,14 @@ impl ProfileHost for Host<'_> {
         // writing the record meanwhile leaves one more unused entry, nothing more.
         // After the config was written, so best effort: the next profile change tries again.
         let unused = || -> Result<(), CliError> {
-            if !Config::load()?.profiles.is_empty() && self.store.vault.contains(ENVIRONMENT)? {
+            if Config::load()?.profiles.is_empty() || !self.store.vault.contains(ENVIRONMENT)? {
+                return Ok(());
+            }
+            let clear = match self.store.held()? {
+                pk_cli_auth::vault::Held::Is(record) => record.guard.record().is_none(),
+                _ => false,
+            };
+            if clear {
                 self.store.vault.delete(ENVIRONMENT)?;
             }
             Ok(())

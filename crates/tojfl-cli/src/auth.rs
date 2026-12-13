@@ -135,6 +135,8 @@ pub fn login(common: &CommonArgs, args: &LoginArgs, account: &Account) -> Result
             "status": "ok",
             "profile": account.name().as_str(),
             "username": username,
+            // The password is always stored now.
+            "credentials_saved": true,
         }));
     } else {
         say(common, || {
@@ -172,7 +174,8 @@ pub fn logout(common: &CommonArgs, forget: bool, account: &Account) -> Result<()
         true => Some(account.store.delete_connector_token()),
         false => None,
     };
-    if let Some(Ok(true)) = &token {
+    let token_removed = matches!(token, Some(Ok(true)));
+    if token_removed {
         eprintln!("{}", pk_cli_mcp::stop_note(BIN));
     }
     if let Some(Err(e)) = token {
@@ -187,6 +190,7 @@ pub fn logout(common: &CommonArgs, forget: bool, account: &Account) -> Result<()
             "status": "ok",
             "profile": name.as_str(),
             "forgot_password": forget,
+            "connector_token_removed": token_removed,
             "removed": removed,
         }));
     } else {

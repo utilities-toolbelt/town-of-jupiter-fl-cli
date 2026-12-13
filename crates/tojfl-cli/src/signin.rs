@@ -23,6 +23,15 @@ use crate::BIN;
 
 /// Seconds since 1970.
 pub fn now() -> u64 {
+    // The tests' clock, to reach the pause after an unknown outcome; in a build with the
+    // feature `test-keys` alone, which no release has.
+    #[cfg(feature = "test-keys")]
+    if let Some(t) = std::env::var("TOJFL_TEST_NOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return t;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -293,8 +302,20 @@ impl Account {
             |_| self.store.put_session(&self.profile, &session),
         )?;
         *self.used.borrow_mut() = Some(session.cookies());
-        let name = self.profiles()?.holder(&self.profile)?;
-        config::update_settings(&name, |s| s.signed_out = false)
+        // A signed-out profile is signed in again. The session is stored: a failure here
+        // costs the sign-in nothing, and the next `auth login` clears the mark.
+        let clear = || -> Result<(), CliError> {
+            let profiles = self.profiles()?;
+            let name = profiles.holder(&self.profile)?;
+            if profiles.settings::<config::Settings>(&name)?.signed_out {
+                config::update_settings(&name, |s| s.signed_out = false)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = clear() {
+            eprintln!("warning: signed in, but the profile still reads as signed out: {e}");
+        }
+        Ok(())
     }
 
     /// The error of a command that sends nothing, since of what came of an earlier try.

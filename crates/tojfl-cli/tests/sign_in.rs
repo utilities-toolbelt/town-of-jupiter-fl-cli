@@ -283,6 +283,19 @@ impl Home {
         self.command().args(args).write_stdin(stdin).assert()
     }
 
+    /// A read as `home` at `now`, Unix seconds, on the tests' clock.
+    fn read_at(&self, now: u64) -> (i32, String) {
+        let out = self
+            .command()
+            .env("TOJFL_TEST_NOW", now.to_string())
+            .args(["--profile", "home", "--json", "profile", "show"])
+            .assert();
+        let out = out.get_output();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        let reason = v["error"]["reason"].as_str().unwrap_or("").to_string();
+        (out.status.code().unwrap(), reason)
+    }
+
     /// A read of the portal as profile `home`: the exit code and the error's reason.
     fn read(&self) -> (i32, String) {
         self.read_as("home")
@@ -786,4 +799,76 @@ fn a_test_run_reaches_no_portal_off_this_machine() {
     }
     let out = home.tojfl(&["pay", "quote", "-c", "1234567", "-a", "123456"]);
     assert!(text(&out).contains("127.0.0.1"), "{}", text(&out));
+}
+
+/// A try without an answer allows one more after 15 minutes, and none after a second.
+#[test]
+fn an_unknown_outcome_gets_one_more_try_after_the_pause_then_none() {
+    let portal = Portal::start(Answer::Hang);
+    let home = Home::adopted(&portal);
+    let t = 1_900_000_000;
+    let unknown = "password_outcome_unknown".to_string();
+    assert_eq!(home.read_at(t), (5, unknown.clone()));
+    assert_eq!(home.read_at(t + 60), (3, unknown.clone()));
+    assert_eq!(home.read_at(t + 14 * 60), (3, unknown.clone()));
+    assert_eq!(portal.sent(), 1);
+    assert_eq!(home.read_at(t + 16 * 60), (5, unknown.clone()));
+    assert_eq!(portal.sent(), 2);
+    for later in [t + 40 * 60, t + 400 * 86_400] {
+        assert_eq!(home.read_at(later), (3, unknown.clone()));
+    }
+    assert_eq!(portal.sent(), 2);
+}
+
+/// The extension's record of a refused password outlives a profile made and removed
+/// again: the next tool call in the extension's mode sends nothing.
+#[test]
+fn a_profile_made_and_removed_leaves_the_extensions_refusal() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home {
+        dir: tempfile::tempdir().unwrap(),
+    };
+    home.write_toml(&format!("base_url = \"{}\"\n", portal.url));
+    let server = || {
+        let mut command = home.command();
+        command
+            .args(["mcp", "--profile", ""])
+            .env("TOJFL_USERNAME", "someone")
+            .env("TOJFL_PASSWORD", "dummy-env");
+        command
+    };
+    mcp_call(&mut server());
+    assert_eq!(portal.sent(), 1);
+    home.tojfl(&["profiles", "add", "home"]).success();
+    home.tojfl(&["profiles", "remove", "home", "--force"])
+        .success();
+    let said = mcp_call(&mut server());
+    assert!(said.contains("not sent again"), "{said}");
+    assert_eq!(portal.sent(), 1);
+}
+
+/// The JSON of 0.5 keeps its keys: `auth logout` its `connector_token_removed`, `config
+/// show` its `username` and `default_account`.
+#[test]
+fn the_json_of_earlier_releases_keeps_its_keys() {
+    let portal = Portal::start(Answer::Session);
+    let home = Home::adopted(&portal);
+    let json = |args: &[&str]| -> Value {
+        let out = home.tojfl(args).success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let v = json(&["--profile", "home", "--json", "config", "show"]);
+    assert_eq!(
+        (&v["username"], &v["profile"]),
+        (&json!("someone"), &json!("home"))
+    );
+    assert!(v.get("default_account").is_some(), "{v}");
+    let v = json(&["--json", "config", "show"]);
+    assert!(
+        v["username"].is_null() && v.get("default_account").is_some(),
+        "{v}"
+    );
+    let v = json(&["--profile", "home", "--json", "auth", "logout", "--forget"]);
+    assert_eq!(v["connector_token_removed"], false, "{v}");
+    assert_eq!(v["forgot_password"], true, "{v}");
 }

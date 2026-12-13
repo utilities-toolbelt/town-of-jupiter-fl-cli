@@ -64,6 +64,13 @@ fn require_secure_hop(current: &Url, next: &Url) -> Result<()> {
     Ok(())
 }
 
+/// An error status on the login post that says the form was not processed: refused
+/// before the application (400, 403, 404, 429) or a gateway's (502, 503, 504). Any
+/// other, a 500 above all, came after the application read the password.
+fn unjudged(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 403 | 404 | 429 | 502 | 503 | 504)
+}
+
 /// What came of posting the login form ([`Client::post_login`]).
 #[derive(Debug)]
 pub enum Posted {
@@ -289,7 +296,12 @@ impl Client {
                 || Error::Portal(format!("the portal answered the sign-in with {status}")),
                 Error::from,
             );
-            return Posted::NotSent(e);
+            return match unjudged(status) {
+                true => Posted::NotSent(e),
+                // The application read the form and then failed: it may have counted
+                // the password.
+                false => Posted::Unanswered(e),
+            };
         }
         let after = || -> Result<String> {
             let (mut resp, mut current, mut hops) = (resp, url, 0);
@@ -447,6 +459,30 @@ mod tests {
         let err = client.get("/start").unwrap_err();
         assert!(matches!(err, Error::Portal(_)), "{err}");
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// A 500 to the login post may come after the password was read; a gateway's
+    /// status or a refusal before the form was processed judged nothing.
+    #[test]
+    fn an_error_status_on_the_login_post_is_judged_by_where_it_came_from() {
+        for (status, sent) in [
+            ("500 Internal Server Error", false),
+            ("501 Not Implemented", false),
+            ("502 Bad Gateway", true),
+            ("503 Service Unavailable", true),
+            ("504 Gateway Timeout", true),
+            ("400 Bad Request", true),
+            ("403 Forbidden", true),
+            ("404 Not Found", true),
+            ("429 Too Many Requests", true),
+        ] {
+            let (base, count) = spawn_status_server(status, 1);
+            let client = Client::new(&base, Duration::from_secs(5)).unwrap();
+            let posted = client.post_login("/Login.aspx", &[]);
+            let not_sent = matches!(posted, super::Posted::NotSent(_));
+            assert_eq!(not_sent, sent, "{status}: {posted:?}");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{status}: posted once");
+        }
     }
 
     #[test]

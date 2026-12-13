@@ -23,9 +23,6 @@ Tests run with the cargo feature `test-keys`: the black-box tests
 temporary home and talk to a portal of their own on 127.0.0.1. Never run
 `tojfl` against the real keychain or portal from a test.
 
-```
-```
-
 ## Conventions
 
 - Rust, `clap` derive; `--json` on every command; human tables otherwise.

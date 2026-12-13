@@ -37,7 +37,13 @@ and every tool call, sent it again when the session had ended, which can lock th
   with profiles and no `--profile` each call is exit 2. `config set account` and
   `default_account` of the TOML apply to the adopted profile; other profiles keep their own.
 - `auth logout` signs the profile out until `auth login`: no command signs it in again by
-  itself. `--forget` also removes its password and the connector token.
+  itself. `--forget` also removes its password and the connector token. Its `--json` keeps
+  `status`, `forgot_password` and `connector_token_removed`, and adds `profile` and `removed`.
+- `config show --json` keeps `username` and `default_account`, now the profile's: with
+  `--profile` its values, without it `null`. The TOML's `password` is no longer shown. It adds
+  `profile`.
+- `auth login --json` drops `session_saved_to` (the session is in the vault, not a file),
+  keeps `status`, `username` and `credentials_saved` (always `true`), and adds `profile`.
 
 ### Added
 
@@ -49,7 +55,9 @@ and every tool call, sent it again when the session had ended, which can lock th
   before it sends anything. A try with no answer (`password_outcome_unknown`) allows one
   more after 15 minutes, then none. `auth status` shows the record as `password_block`;
   `auth retry` sends the password once more after asking; `auth login --overwrite` stores
-  another. The login form is posted once per try, never retried.
+  another. The login form is posted once per try, never retried. A 500 (or another 5xx but
+  502, 503, 504) to the post is an unknown outcome, since the portal may have read the
+  password; 400, 403, 404, 429, the gateway statuses and no connection judge nothing.
 - The Claude Desktop extension has a `profile` field, passed as `--profile`. Empty, it uses
   its username and password as before; what came of their last try is kept in the vault
   entry `environment-login` (the username and an HMAC-SHA256 of the password under a random

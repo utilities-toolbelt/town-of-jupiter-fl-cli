@@ -1362,17 +1362,17 @@ fn config_show(ctx: &Ctx) -> Result<()> {
         None => (None, None),
     };
     if ctx.fmt.json {
-        let mut v = serde_json::json!({
+        // The keys of 0.5, with `username` and `default_account` the profile's (null
+        // without --profile), and `profile` beside them.
+        let v = serde_json::json!({
+            "username": username,
+            "default_account": account,
             "base_url": ctx.cfg.base_url,
             "output": ctx.cfg.output,
             "timeout_secs": ctx.cfg.timeout_secs,
             "auto_login": ctx.cfg.auto_login,
+            "profile": profile.map(|a| a.name().as_str()),
         });
-        if let Some(a) = profile {
-            v["profile"] = serde_json::json!(a.name().as_str());
-            v["username"] = serde_json::json!(username);
-            v["account"] = serde_json::json!(account);
-        }
         ctx.fmt.print_json(&v)?;
     } else {
         let mut pairs = vec![

@@ -33,6 +33,7 @@ SMOKE_ENV = HOME=$(CURDIR)/target/smoke/home XDG_CONFIG_HOME=$(CURDIR)/target/sm
 smoke:
 	$(CARGO) build --release -p tojfl-cli
 	@! grep -aq TOJFL_TEST_KEYS target/release/tojfl
+	@! grep -aq TOJFL_TEST_NOW target/release/tojfl
 	$(SMOKE_ENV) ./target/release/tojfl --version
 	$(SMOKE_ENV) ./target/release/tojfl --help >/dev/null
 	$(SMOKE_ENV) ./target/release/tojfl mcp --list-tools >/dev/null
