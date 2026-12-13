@@ -22,6 +22,8 @@ enum Answer {
     Hang,
     /// Takes the password and gives no session: no protected page opens.
     NoSession,
+    /// Signs in, but the protected page answers 503.
+    ProfileBusy,
     Busy,
 }
 
@@ -169,7 +171,7 @@ fn serve(mut stream: TcpStream, answer: Answer, live: &Mutex<String>, seen: &Mut
             let message =
                 |m: &str| format!(r#"{LOGIN_FORM}<span id="dnn_ctr1_Login_lblMessage">{m}</span>"#);
             match answer {
-                Answer::Session => {
+                Answer::Session | Answer::ProfileBusy => {
                     status = "302 Found";
                     extra = format!(
                         "Set-Cookie: .DOTNETNUKE={live_now}; path=/\r\nLocation: /Home.aspx\r\n"
@@ -187,6 +189,9 @@ fn serve(mut stream: TcpStream, answer: Answer, live: &Mutex<String>, seen: &Mut
         ("GET", "/OnlinePayment.aspx") => {
             seen.lock().unwrap().guest += 1;
             html = "<html>maintenance</html>".into();
+        }
+        ("GET", "/UserProfile.aspx") if answer == Answer::ProfileBusy => {
+            status = "503 Service Unavailable"
         }
         _ if signed_in => html = "<html><table><tr><td>dummy</td></tr></table></html>".into(),
         ("GET", "/UserProfile.aspx") => {
@@ -903,4 +908,23 @@ fn a_retry_with_nothing_on_record_needs_no_confirmation() {
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["sent"], false);
     assert_eq!(portal.sent(), 0);
+}
+
+/// A protected page that fails (a 503) after the post says nothing of the password: the
+/// session is kept and nothing is recorded, so later reads do not post it again.
+#[test]
+fn a_failed_check_after_the_post_records_nothing() {
+    let portal = Portal::start(Answer::ProfileBusy);
+    let home = Home::adopted(&portal);
+    // The sign-in stands; the next reads fail on the page itself, and send nothing.
+    let codes: Vec<i32> = (0..3).map(|_| home.read().0).collect();
+    assert_eq!(codes, [0, 5, 5]);
+    assert_eq!(portal.sent(), 1);
+    // Nothing on record: `auth retry` says so and sends nothing.
+    let out = home
+        .tojfl(&["--profile", "home", "--json", "auth", "retry"])
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["sent"], false);
+    assert_eq!(portal.sent(), 1);
 }

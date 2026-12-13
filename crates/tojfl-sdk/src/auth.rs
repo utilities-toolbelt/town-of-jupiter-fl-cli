@@ -82,19 +82,22 @@ pub fn login(client: &Client, username: &str, password: &str) -> Result<(), Fail
         Posted::Unanswered(e) => return Err(Failed::Unknown(e)),
     };
     judge(&body)?;
-    // A post the portal took is a sign-in only once a protected page opens: one that
-    // does not would have every later command post the password again.
+    // A post the portal took is no sign-in when a protected page then bounces to the
+    // login form: one that did not would have every later command post the password
+    // again. A failure of that read itself (no connection, a 5xx) says nothing of the
+    // password: the session is kept, and the next read decides.
     match verify(client) {
-        Ok(true) => Ok(()),
         Ok(false) => Err(Failed::Unknown(Error::Auth(
-            "the portal took the password, but the session it gave does not open its pages".into(),
+            "the portal took the password, but a protected page sent the session back to the \
+             login form"
+                .into(),
         ))),
-        Err(e) => Err(Failed::Unknown(e)),
+        Ok(true) | Err(_) => Ok(()),
     }
 }
 
 /// What the page a login post ended on says. Any page but the login form may be a
-/// session, which [`verify`] then proves: the forms-auth cookie's name varies between
+/// session, which [`verify`] then checks: the forms-auth cookie's name varies between
 /// deployments.
 fn judge(body: &str) -> Result<(), Failed> {
     if !pages::looks_like_login(body) {

@@ -58,8 +58,8 @@ and every tool call, sent it again when the session had ended, which can lock th
   another. The login form is posted once per try, never retried. A 500 (or another 5xx but
   502, 503, 504) to the post is an unknown outcome, since the portal may have read the
   password; 400, 403, 404, 429, the gateway statuses and no connection judge nothing. A post
-  the portal took counts as a sign-in once a protected page opens with its session; without
-  that, its outcome is unknown too. `auth retry` with nothing on record says so and needs no
+  the portal took whose session a protected page then sends back to the login form is an
+  unknown outcome too; a failure of that read itself keeps the session and records nothing. `auth retry` with nothing on record says so and needs no
   confirmation.
 - The Claude Desktop extension has a `profile` field, passed as `--profile`. Empty, it uses
   its username and password as before; what came of their last try is kept in the vault
