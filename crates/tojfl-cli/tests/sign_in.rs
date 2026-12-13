@@ -367,8 +367,16 @@ fn a_command_without_a_profile_names_them_and_sends_nothing() {
 fn a_named_payment_lookup_needs_no_profile_and_reads_no_key() {
     let portal = Portal::start(Answer::Session);
     let home = Home::adopted(&portal);
-    std::fs::remove_dir_all(home.config().join("tojfl")).unwrap();
-    home.write("tojfl", "not a directory");
+    // The keys and the vault, not the TOML that names the test's portal: on Linux it
+    // is in the same directory.
+    let toml = home.toml();
+    for part in ["test-keys", "vault"] {
+        let path = home.config().join("tojfl").join(part);
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::write(&path, "not a directory").unwrap();
+    }
+    assert_eq!(home.toml(), toml);
+    assert!(toml.contains(&portal.url), "{toml}");
     for args in [
         &["pay", "quote", "-c", "1234567", "-a", "123456"][..],
         &[
@@ -756,4 +764,26 @@ fn a_server_does_not_read_a_config_file_in_the_working_directory() {
     mcp_call(home.command().args(["mcp", "--profile", "home"]));
     assert_eq!(portal.sent(), 1);
     assert!(other.accept().is_err(), "the server reached the other host");
+}
+
+/// A tests' run talks to no portal but one on 127.0.0.1: without a TOML naming it,
+/// a read that would go to the town's portal stops first.
+#[test]
+fn a_test_run_reaches_no_portal_off_this_machine() {
+    let home = Home {
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for args in [
+        &["pay", "quote", "-c", "1234567", "-a", "123456"][..],
+        &["--base-url", "https://portal.invalid", "contact"],
+    ] {
+        let code = home.tojfl(args).get_output().status.code();
+        match args.contains(&"contact") {
+            // Offline: nothing to refuse.
+            true => assert_eq!(code, Some(0)),
+            false => assert_eq!(code, Some(2)),
+        }
+    }
+    let out = home.tojfl(&["pay", "quote", "-c", "1234567", "-a", "123456"]);
+    assert!(text(&out).contains("127.0.0.1"), "{}", text(&out));
 }

@@ -235,6 +235,7 @@ impl LivePortal {
         // Commands treat a blank in the file as a value; here it would only be
         // a confusing error from the portal.
         cfg.base_url.take_if(|v| v.trim().is_empty());
+        crate::credentials::test_portal_only(cfg.base_url.as_deref()).map_err(SdkError::Caller)?;
         Ok(cfg)
     }
 

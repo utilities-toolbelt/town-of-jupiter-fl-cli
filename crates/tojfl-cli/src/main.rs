@@ -52,6 +52,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(b) = &global.base_url {
         cfg.base_url = Some(b.clone());
     }
+    let offline = matches!(
+        &cli.command,
+        Command::Profiles(_)
+            | Command::Info
+            | Command::Completions { .. }
+            | Command::Contact
+            | Command::Config(_)
+            | Command::Auth(AuthCmd::Reset(_) | AuthCmd::Key(_))
+    );
+    if !offline {
+        credentials::test_portal_only(cfg.base_url.as_deref())?;
+    }
 
     // Resolve the output mode. Explicit flags win over the config `output`
     // setting; `--json` / `--csv` are mutually exclusive at the flag layer.

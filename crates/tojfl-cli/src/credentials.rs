@@ -404,6 +404,23 @@ impl Keys {
     }
 }
 
+/// In a tests' run (`TOJFL_TEST_KEYS`, feature `test-keys`), refuse a portal off this
+/// machine, so that no test can reach the town's: a TOML a test forgot is the default
+/// portal. Every other build allows any portal the config names.
+pub fn test_portal_only(base_url: Option<&str>) -> Result<(), CliError> {
+    #[cfg(feature = "test-keys")]
+    if test_keys::dir()?.is_some() {
+        let local = base_url.is_some_and(|u| u.starts_with("http://127.0.0.1:"));
+        if !local {
+            return Err(CliError::Usage(
+                "a run with TOJFL_TEST_KEYS talks to a portal on 127.0.0.1 alone".into(),
+            ));
+        }
+    }
+    let _ = base_url;
+    Ok(())
+}
+
 /// Whether `profile` adopted the password from before profiles.
 pub fn adopted(profile: &StoredProfile) -> bool {
     profile.legacy_credential().is_some()
