@@ -2,8 +2,8 @@
 
 ## v0.6.1 — unreleased
 
-- The portal's message on the login form counts as a lock only for the word "lock" or "locked" on
-  its own. "Blocked", "unlocked" or "clock" in it was read as a lock, and the remedy said to unlock
+- The portal's message on the login form counts as a lock only for one of the words lock, locks,
+  locked, locking or lockout on its own. "Blocked", "unlocked" or "clock" in it was read as a lock, and the remedy said to unlock
   the account; it is a refusal now. Both stop later sends, so no extra password went out.
 
 ## v0.6.0 — 2026-12-13

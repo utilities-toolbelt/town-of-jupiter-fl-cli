@@ -99,6 +99,9 @@ pub fn login(client: &Client, username: &str, password: &str) -> Result<(), Fail
     }
 }
 
+/// The words that say an account is locked, each matched whole.
+const LOCK_WORDS: [&str; 5] = ["lock", "locks", "locked", "locking", "lockout"];
+
 /// What the page a login post ended on says. Any page but the login form may be a
 /// session, which [`verify`] then checks: the forms-auth cookie's name varies between
 /// deployments.
@@ -111,10 +114,11 @@ fn judge(body: &str) -> Result<(), Failed> {
     let message = said.unwrap_or_else(|| {
         "invalid username or password (portal returned the login form again)".to_string()
     });
-    // A word of its own: "blocked", "unlocked" or "clock" is no lock.
+    // A word of its own, split at every character that is no letter or digit: "blocked",
+    // "unlocked" or "clock" is no lock.
     let locked = lower
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == "lock" || word == "locked");
+        .any(|word| LOCK_WORDS.contains(&word));
     if locked {
         Err(Failed::Locked(message))
     } else if lower.contains("expired") || lower.contains("change your password") {
@@ -177,6 +181,22 @@ mod tests {
         assert!(matches!(judge(&locked), Err(Failed::Locked(_))));
         let expired = with_message("Your password has expired.");
         assert!(matches!(judge(&expired), Err(Failed::NeedsPerson(_))));
+        // A lock word of its own, next to punctuation, bare or in capitals, in each form.
+        for said in [
+            "Your account is locked.",
+            "Account locked: try later",
+            "ACCOUNT LOCKED!",
+            "lock",
+            "account-lock",
+            "Too many tries: lockout for 30 minutes.",
+            "The portal locks the account after five tries.",
+            "Locking your account for your safety.",
+        ] {
+            assert!(
+                matches!(judge(&with_message(said)), Err(Failed::Locked(_))),
+                "{said}"
+            );
+        }
         // Only the word: these are refusals.
         for said in [
             "Requests are blocked.",
