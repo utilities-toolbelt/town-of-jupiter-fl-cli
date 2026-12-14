@@ -61,7 +61,8 @@ Authenticated (redirect to `Login` until a session cookie exists):
   page but the login form is a session, unless `verify()` then finds a protected
   page sent back to the login form (`Failed::Unknown`; a failure of that read
   itself keeps the session and records nothing); the form again is a refusal, `Failed::Locked`
-  when its message has "lock", `Failed::NeedsPerson` for an expired password. No
+  when its message has one of the words lock, locks, locked, locking or lockout on its own
+  (not "blocked", "unlocked" or "clock"), `Failed::NeedsPerson` for an expired password. No
   page after the post, or a 500 or another 5xx but 502-504 on it, is
   `Failed::Unknown`; no connection, or 400, 403, 404, 429 or 502-504 on the post,
   is `Failed::NotSent`. `verify()` re-checks by fetching a protected page.
