@@ -39,7 +39,7 @@ temporary home and talk to a portal of their own on 127.0.0.1. Never run
 
 This CLI conforms to **piekstra-cli/1** — the shared surface spec in
 [piekstra/cli-common](https://github.com/piekstra/cli-common) (`DESIGN.md`),
-pinned at **v0.57.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
+pinned at **v0.60.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
 global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 `cli-info/v1`), and frozen exit codes 0–6.
 
@@ -55,5 +55,6 @@ global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 - **macOS dev signing.** Every plain `cargo build` gets a fresh ad-hoc code
   signature, so keychain "Always Allow" grants don't stick and every rebuild
   re-prompts. One-time: run cli-common's `scripts/setup-dev-signing.sh`. Then
-  build with `make dev` (build + re-sign with the stable `pk-cli-codesign`
-  identity) whenever you'll exercise keychain-touching commands.
+  build with `make dev` (build + re-sign with the Apple Development identity
+  when the keychain has one, else the self-signed `pk-cli-codesign` identity)
+  whenever you'll exercise keychain-touching commands.
