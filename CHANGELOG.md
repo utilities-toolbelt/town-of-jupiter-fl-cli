@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.6.1 — unreleased
+## v0.6.2 — unreleased
+
+- Built on cli-common v0.60.0: `self-update` re-signs with the Apple Development identity when
+  the keychain has one, else `pk-cli-codesign`, and keeps the code identifier `tojfl`. It used to
+  put every update back on `pk-cli-codesign`, so each update raised the keychain dialog again.
+
+## v0.6.1 — 2026-12-14
 
 - The portal's message on the login form counts as a lock only for one of the words lock, locks,
   locked, locking or lockout on its own. "Blocked", "unlocked" or "clock" in it was read as a lock, and the remedy said to unlock
